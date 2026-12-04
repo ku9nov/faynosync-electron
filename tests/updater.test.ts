@@ -130,6 +130,32 @@ describe('FaynoSyncUpdater basics', () => {
     await updater.checkForUpdates();
     expect(check).toHaveBeenCalledWith(expect.objectContaining({ arch: 'universal', deviceId: 'stored-id', version: '1.0.0' }));
   });
+
+  describe('unpacked app', () => {
+    const electronApp = app as { isPackaged: boolean };
+
+    beforeEach(() => {
+      electronApp.isPackaged = false;
+      delete (updaterMock as unknown as Record<string, unknown>).forceDevUpdateConfig;
+    });
+    afterEach(() => {
+      electronApp.isPackaged = true;
+    });
+
+    it('skips the check by default', async () => {
+      const { updater, check } = setup({ ui: 'none' });
+      await updater.checkForUpdates();
+      expect(check).not.toHaveBeenCalled();
+      expect((updaterMock as unknown as Record<string, unknown>).forceDevUpdateConfig).toBeUndefined();
+    });
+
+    it('checks with allowDevChecks and forces the dev config in electron-updater', async () => {
+      const { updater, check } = setup({ ui: 'none', allowDevChecks: true });
+      await updater.checkForUpdates();
+      expect(check).toHaveBeenCalledTimes(1);
+      expect((updaterMock as unknown as Record<string, unknown>).forceDevUpdateConfig).toBe(true);
+    });
+  });
 });
 
 describe("ui: 'none'", () => {

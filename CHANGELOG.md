@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+### Added
+
+- `allowDevChecks`: check for updates while the app is not packaged, to try the flow with `electron .` against a real faynoSync server.
+
+### Changed
+
+- The `electron` peer dependency is lowered from `>=28` to `>=23`, the first Electron on Node 18 that `@faynosync/sdk-js` needs.
+
 ## 0.1.1
 
 ### Changed

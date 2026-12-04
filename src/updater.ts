@@ -72,6 +72,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     autoUpdater.logger = this.logger;
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
+    if (this.options.allowDevChecks) autoUpdater.forceDevUpdateConfig = true;
     this.registerUpdaterEvents();
 
     if (this.focusCheckIntervalMs() > 0) {
@@ -120,7 +121,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
   };
 
   checkForUpdates = async (interactive = false): Promise<void> => {
-    if (!app.isPackaged) {
+    if (!app.isPackaged && !this.options.allowDevChecks) {
       this.logger.info('[faynoSync] skipping check: app is not packaged');
       if (interactive && this.nativeUI) {
         await this.showMessage({

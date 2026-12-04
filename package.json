@@ -1,6 +1,6 @@
 {
   "name": "@faynosync/electron",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Drop-in Electron auto-update for faynoSync on top of electron-updater",
   "repository": {
     "type": "git",
@@ -38,7 +38,7 @@
     "electron-progressbar": "^2.2.1"
   },
   "peerDependencies": {
-    "electron": ">=28",
+    "electron": ">=23",
     "electron-updater": ">=6"
   },
   "devDependencies": {

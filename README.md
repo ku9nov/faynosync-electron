@@ -46,6 +46,7 @@ That is all for the default native UI: a check on startup, a check when the main
 | `ui` | `'native'` | `'none'` shows nothing and only emits events. |
 | `autoDownload` | `false` | Download without asking. |
 | `checkOnStartup` | `true` | Check once the app is ready. |
+| `allowDevChecks` | `false` | Check for updates when the app is not packaged. See [Testing in development](#testing-in-development). |
 | `focusCheckIntervalMs` | 30 minutes | Minimum gap between focus-triggered checks, counted from startup. `0` disables them. |
 | `showProgressBar` | `true` | Native progress window during download. |
 | `deviceId` | persisted UUID | Device id for telemetry and staged rollouts. |
@@ -81,6 +82,21 @@ updater.quitAndInstall();
 With `checkOnStartup: false`, run the first check once your renderer listens, e.g. on `did-finish-load`.
 
 An update the user has not decided on blocks background checks; a manual check re-emits `update-available`. A downloaded update is also installed when the app quits.
+
+## Testing in development
+
+By default nothing is checked while the app is not packaged (`electron .`). Set `allowDevChecks: !app.isPackaged` to try the flow against a real faynoSync server:
+
+- The check, the dialogs and the events work. faynoSync compares against `version`, which defaults to `version` in your `package.json`.
+- Downloading also needs `dev-app-update.yml` next to your `package.json`, because electron-updater reads its cache directory from it:
+
+  ```yaml
+  provider: generic
+  url: https://localhost
+  updaterCacheDirName: my-app-updater
+  ```
+
+- Installing needs a packaged (and on macOS, signed) app. Test "Restart Now" with a real build.
 
 ## Reports and device id
 

@@ -38,6 +38,8 @@ export interface FaynoSyncUpdaterOptions {
   readonly focusCheckIntervalMs?: number;
   // Defaults to true.
   readonly checkOnStartup?: boolean;
+  // Check for updates when the app is not packaged (electron .). Installing still needs a packaged app. Defaults to false.
+  readonly allowDevChecks?: boolean;
   // Native UI only. Defaults to true.
   readonly showProgressBar?: boolean;
   // Defaults to app.getName().
