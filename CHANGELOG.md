@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+### Changed
+
+- Added `homepage` and `bugs` links to the package metadata.
+- Releases are now published from CI with npm trusted publishing (provenance attached).
+
 ## 0.1.0
 
 Initial release.

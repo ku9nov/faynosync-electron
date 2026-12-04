@@ -1,10 +1,14 @@
 {
   "name": "@faynosync/electron",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Drop-in Electron auto-update for faynoSync on top of electron-updater",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ku9nov/faynosync-electron.git"
+  },
+  "homepage": "https://github.com/ku9nov/faynosync-electron#readme",
+  "bugs": {
+    "url": "https://github.com/ku9nov/faynosync-electron/issues"
   },
   "license": "Apache-2.0",
   "keywords": [
