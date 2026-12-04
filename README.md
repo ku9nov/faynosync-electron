@@ -1,1 +1,128 @@
-# faynosync-electron
+# @faynosync/electron
+
+Drop-in auto-update for Electron apps served by [faynoSync](https://faynosync.com). It asks faynoSync whether an update exists (edge first, API fallback, telemetry included), then hands the electron-builder feed to `electron-updater` for download, differential download and install.
+
+## Install
+
+```bash
+npm install @faynosync/electron electron-updater
+```
+
+`electron` and `electron-updater` are peer dependencies.
+
+## Quick start
+
+```ts
+import { app, Menu } from 'electron';
+import { initFaynoSync } from '@faynosync/electron';
+
+const updater = initFaynoSync({
+  baseURL: 'https://faynosync.example.com',
+  edgeURL: 'https://cdn.example.com',
+  owner: 'admin',
+  appName: 'my-app',
+  channels: { stable: 'stable', beta: 'nightly' },
+});
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([{ label: 'Updates', submenu: updater.menuItems() }])
+  );
+});
+```
+
+That is all for the default native UI: a check on startup, a check when the main window gains focus (at most every 30 minutes), a confirmation dialog, a progress window and a restart prompt. Critical releases download without asking. Releases without an electron-builder feed open the installer download in the browser.
+
+## Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `baseURL` | required | faynoSync API URL. |
+| `edgeURL` | | CDN edge URL, tried before the API. |
+| `owner`, `appName` | required | App owner and name in faynoSync. |
+| `version` | `app.getVersion()` | Version reported to faynoSync. |
+| `channels` | `{ stable: 'stable' }` | Channel names. Setting `beta` adds a "Beta Channel" checkbox to `menuItems()`; the choice is stored in `userData`. |
+| `archOverrides` | | Arch to report per platform, e.g. `{ darwin: 'universal' }` for universal macOS builds. |
+| `ui` | `'native'` | `'none'` shows nothing and only emits events. |
+| `autoDownload` | `false` | Download without asking. |
+| `checkOnStartup` | `true` | Check once the app is ready. |
+| `focusCheckIntervalMs` | 30 minutes | Minimum gap between focus-triggered checks, counted from startup. `0` disables them. |
+| `showProgressBar` | `true` | Native progress window during download. |
+| `deviceId` | persisted UUID | Device id for telemetry and staged rollouts. |
+| `getWindow` | | Main window: dialogs attach to it, its focus triggers checks, it shows dock/taskbar progress. |
+| `onBeforeQuitAndInstall` | | Runs before the restart, e.g. to bypass a hide-on-close handler. |
+| `productName` | `app.getName()` | Name used in dialogs. |
+| `logger` | `console` | Any `{ info, warn, error }` logger, e.g. `electron-log`. |
+| `timeoutMs` | `15000` | faynoSync request timeout. |
+
+## Custom UI
+
+Set `ui: 'none'` and drive your own UI from events:
+
+```ts
+const updater = initFaynoSync({ ...options, ui: 'none', checkOnStartup: false });
+
+updater.on('update-available', (info) => {
+  // info: { currentVersion, version, changelog, critical, source, downloadable, manualDownloadUrl }
+  // downloadable === false: the release has no feed, offer info.manualDownloadUrl instead.
+});
+updater.on('update-not-available', ({ manual }) => {});
+updater.on('download-progress', ({ percent, transferred, total, bytesPerSecond }) => {});
+updater.on('update-downloaded', ({ version }) => {});
+updater.on('update-error', ({ error, phase, manual }) => {}); // phase: 'check' | 'download'
+
+// Actions for your buttons:
+updater.checkForUpdates(true); // true = user-initiated
+updater.downloadUpdate();
+updater.dismissUpdate();       // "Later"
+updater.quitAndInstall();
+```
+
+With `checkOnStartup: false`, run the first check once your renderer listens, e.g. on `did-finish-load`.
+
+An update the user has not decided on blocks background checks; a manual check re-emits `update-available`. A downloaded update is also installed when the app quits.
+
+## Reports and device id
+
+`updater.client` is the underlying `@faynosync/sdk-js` client, and `updater.getDeviceId()` returns the id sent with update checks. Use both for `reportEvent` so reports and checks count as the same device:
+
+```ts
+await updater.client.reportEvent({ reportKey, deviceId: updater.getDeviceId(), ... });
+```
+
+## Build and upload requirements
+
+- electron-builder must emit `latest.yml` / `latest-mac.yml`, which it does only with a `publish` config. The URL is not used, faynoSync provides the feed at runtime:
+
+  ```js
+  publish: { provider: 'generic', url: 'https://localhost' },
+  ```
+
+- macOS needs the `zip` target next to `dmg` (Squirrel.Mac installs from the zip) and a signed app.
+- Upload the installer, its `.blockmap` and the yml in one call with the `electron-builder` updater:
+
+  ```bash
+  faynosync upload --app my-app --version 1.2.3 --channel stable \
+    --platform darwin --arch universal --updater electron-builder --publish \
+    --file dist/my-app-1.2.3.dmg --file dist/my-app-1.2.3.zip \
+    --file dist/my-app-1.2.3.zip.blockmap --file dist/latest-mac.yml
+  ```
+
+- Versions must be valid semver that grows with every build (e.g. `MAJOR.MINOR.BUILD_NUMBER`).
+- Differential downloads need storage that answers multi-range requests with `multipart/byteranges` (S3 does). Otherwise electron-updater falls back to a full download.
+
+## Bundled main process
+
+If the packaged app ships only bundled output (electron-vite with `files: ['out/**']`), `node_modules` is not packaged and these packages must be bundled into the main process instead of externalized:
+
+```ts
+externalizeDepsPlugin({
+  exclude: ['@faynosync/electron', '@faynosync/sdk-js', 'electron-updater', 'electron-progressbar'],
+})
+```
+
+Otherwise the app fails at startup with `ERR_MODULE_NOT_FOUND`.
+
+## License
+
+Apache-2.0

@@ -1,0 +1,87 @@
+import type { BrowserWindow } from 'electron';
+import type { UpdateSource } from '@faynosync/sdk-js';
+
+export interface Logger {
+  info(...args: unknown[]): void;
+  warn(...args: unknown[]): void;
+  error(...args: unknown[]): void;
+  debug?(...args: unknown[]): void;
+}
+
+export interface UpdateChannels {
+  readonly stable: string;
+  // Enables the "Beta Channel" menu checkbox when set.
+  readonly beta?: string;
+}
+
+// 'native' shows Electron dialogs and a progress window; 'none' only emits events for the app's own UI.
+export type UpdaterUI = 'native' | 'none';
+
+export interface FaynoSyncUpdaterOptions {
+  readonly baseURL: string;
+  readonly edgeURL?: string;
+  readonly owner: string;
+  readonly appName: string;
+  // Defaults to app.getVersion().
+  readonly version?: string;
+  // Overrides the device id persisted in userData, e.g. when the app already tracks one.
+  readonly deviceId?: string;
+  // Defaults to { stable: 'stable' }.
+  readonly channels?: UpdateChannels;
+  // Arch to report per platform instead of process.arch, e.g. { darwin: 'universal' }.
+  readonly archOverrides?: Partial<Record<NodeJS.Platform, string>>;
+  // Defaults to 'native'.
+  readonly ui?: UpdaterUI;
+  // Download without asking. Critical updates are always downloaded. Defaults to false.
+  readonly autoDownload?: boolean;
+  // Minimum gap between checks triggered by window focus. 0 disables focus checks. Defaults to 30 minutes.
+  readonly focusCheckIntervalMs?: number;
+  // Defaults to true.
+  readonly checkOnStartup?: boolean;
+  // Native UI only. Defaults to true.
+  readonly showProgressBar?: boolean;
+  // Defaults to app.getName().
+  readonly productName?: string;
+  readonly timeoutMs?: number;
+  readonly logger?: Logger;
+  // Main window: dialogs attach to it, its focus triggers checks and it shows the taskbar/dock progress.
+  readonly getWindow?: () => BrowserWindow | null;
+  // Runs right before quitAndInstall, e.g. to bypass a hide-on-close handler.
+  readonly onBeforeQuitAndInstall?: () => void;
+}
+
+export interface UpdateInfo {
+  readonly currentVersion: string;
+  // Known only for downloadable updates: it comes from the electron-builder feed.
+  readonly version?: string;
+  readonly changelog: string;
+  readonly critical: boolean;
+  readonly source: UpdateSource;
+  // False when the release has no electron-builder feed and has to be installed by hand.
+  readonly downloadable: boolean;
+  readonly manualDownloadUrl: string | null;
+}
+
+export interface DownloadProgress {
+  readonly percent: number;
+  readonly transferred: number;
+  readonly total: number;
+  readonly bytesPerSecond: number;
+}
+
+export type UpdateErrorPhase = 'check' | 'download';
+
+export interface CheckContext {
+  // True when the user asked for the check (menu item, button), false for startup and focus checks.
+  readonly manual: boolean;
+}
+
+export interface FaynoSyncUpdaterEvents {
+  checking: [CheckContext];
+  'update-available': [UpdateInfo];
+  'update-not-available': [CheckContext];
+  'download-progress': [DownloadProgress];
+  'update-downloaded': [{ readonly version: string }];
+  // Not named 'error' on purpose: an unhandled EventEmitter 'error' would crash the main process.
+  'update-error': [{ readonly error: Error; readonly phase: UpdateErrorPhase; readonly manual: boolean }];
+}

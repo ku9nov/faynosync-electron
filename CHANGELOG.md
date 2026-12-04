@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.1.0
+
+Initial release.
+
+### Added
+
+- `initFaynoSync` and `FaynoSyncUpdater`: update checks through `@faynosync/sdk-js` (edge first, API fallback), download and install through `electron-updater` with the electron-builder feed from faynoSync.
+- Checks on startup and on window focus (at most every 30 minutes by default), plus manual checks from `menuItems()` or `checkForUpdates(true)`.
+- `ui: 'native'` (dialogs, progress window, restart prompt) and `ui: 'none'` with events: `checking`, `update-available`, `update-not-available`, `download-progress`, `update-downloaded`, `update-error`.
+- Actions for custom UI: `downloadUpdate`, `dismissUpdate`, `quitAndInstall`.
+- `autoDownload`; critical releases always download without asking.
+- Releases without an electron-builder feed are reported with `downloadable: false` and a `manualDownloadUrl`.
+- Optional beta channel toggle persisted in `userData`, per-platform `archOverrides`.
+- `client` and `getDeviceId()` for `reportEvent` with the same device id as update checks.

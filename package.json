@@ -1,0 +1,50 @@
+{
+  "name": "@faynosync/electron",
+  "version": "0.1.0",
+  "description": "Drop-in Electron auto-update for faynoSync on top of electron-updater",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ku9nov/faynosync-electron.git"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "electron",
+    "auto-update",
+    "electron-updater",
+    "faynosync"
+  ],
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "jest",
+    "lint": "tsc --project tsconfig.test.json"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@faynosync/sdk-js": "^0.8.1",
+    "electron-progressbar": "^2.2.1"
+  },
+  "peerDependencies": {
+    "electron": ">=28",
+    "electron-updater": ">=6"
+  },
+  "devDependencies": {
+    "@types/electron-progressbar": "^2.2.0",
+    "@types/jest": "^29.5.14",
+    "@types/node": "^20.17.0",
+    "electron": "^33.0.0",
+    "electron-updater": "^6.3.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.2.0",
+    "typescript": "^5.7.0"
+  }
+}
