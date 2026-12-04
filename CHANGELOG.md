@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- `menuTemplate()`: a complete application menu with the update items in the app menu on macOS and in Help on Windows and Linux, plus the standard File, Edit, View and Window menus.
+- `report({ reportKey, event, details })`: `reportEvent` with the app name, version, current channel, platform, arch (including `archOverrides`) and device id that update checks use. `ReportEvent`, `ReportEventType` and `ReportResponse` are re-exported.
+- `showChangelog` option to leave the changelog out of native dialogs.
+- Critical updates in the native UI: red progress window and a warning restart prompt that says the update is critical.
+
+### Changed
+
+- The beta toggle is labelled "Receive Beta Updates" instead of "Beta Channel".
+
 ## 0.2.0
 
 ### Added

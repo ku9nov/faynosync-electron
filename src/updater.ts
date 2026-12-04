@@ -11,12 +11,13 @@ import {
 // Named import keeps `autoUpdater` a lazy property access in the CJS output.
 import { autoUpdater } from 'electron-updater';
 import ProgressBar from 'electron-progressbar';
-import { Client, systemArch, systemPlatform, type UpdateResponse } from '@faynosync/sdk-js';
+import { Client, systemArch, systemPlatform, type ReportResponse, type UpdateResponse } from '@faynosync/sdk-js';
 import { readDeviceId, readSettings, writeSettings, type UpdateSettings } from './storage';
 import type {
   FaynoSyncUpdaterEvents,
   FaynoSyncUpdaterOptions,
   Logger,
+  ReportEventOptions,
   UpdateErrorPhase,
   UpdateInfo,
 } from './types';
@@ -26,6 +27,11 @@ const DEFAULT_FOCUS_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 15_000;
 // Raised by Squirrel.Mac when a check races an install; not actionable for the user.
 const IGNORED_ERROR = 'The command is disabled and cannot be executed';
+const CRITICAL_PROGRESS_STYLE = {
+  text: { color: '#b71c1c' },
+  bar: { background: '#f6cccc' },
+  value: { background: '#d32f2f' },
+};
 
 type UpdateState = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded';
 
@@ -43,6 +49,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
   private pendingResponse: UpdateResponse | null = null;
   private availableInfo: UpdateInfo | null = null;
   private downloadedVersion: string | null = null;
+  private downloadedCritical = false;
   private progressBar: ProgressBar | null = null;
   private lastCheckAt = 0;
   private started = false;
@@ -111,7 +118,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     ];
     if (this.options.channels?.beta) {
       items.push({
-        label: 'Beta Channel',
+        label: 'Receive Beta Updates',
         type: 'checkbox',
         checked: this.isBetaChannel(),
         click: (item) => this.setBetaChannel(item.checked),
@@ -119,6 +126,52 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     }
     return items;
   };
+
+  // A complete application menu: update items in the app menu on macOS, in Help elsewhere. Extend it before building.
+  menuTemplate = (): MenuItemConstructorOptions[] => {
+    const updateItems = this.menuItems();
+    const standard: MenuItemConstructorOptions[] = [
+      { role: 'fileMenu' },
+      { role: 'editMenu' },
+      { role: 'viewMenu' },
+      { role: 'windowMenu' },
+    ];
+    if (process.platform !== 'darwin') {
+      return [...standard, { label: 'Help', role: 'help', submenu: updateItems }];
+    }
+    return [
+      {
+        label: app.name,
+        submenu: [
+          { role: 'about' },
+          ...updateItems,
+          { type: 'separator' },
+          { role: 'services' },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit' },
+        ],
+      },
+      ...standard,
+    ];
+  };
+
+  // reportEvent with the same app, channel, platform, arch and device id as update checks.
+  report = ({ reportKey, event, details }: ReportEventOptions): Promise<ReportResponse> =>
+    this.client.reportEvent({
+      reportKey,
+      event,
+      details,
+      deviceId: this.getDeviceId(),
+      appName: this.options.appName,
+      version: this.version,
+      channel: this.currentChannel(),
+      platform: systemPlatform(),
+      arch: this.currentArch(),
+    });
 
   checkForUpdates = async (interactive = false): Promise<void> => {
     if (!app.isPackaged && !this.options.allowDevChecks) {
@@ -134,7 +187,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
 
     if (this.state === 'downloaded' && this.downloadedVersion) {
       this.emit('update-downloaded', { version: this.downloadedVersion });
-      if (this.nativeUI) await this.promptInstall(this.downloadedVersion, false);
+      if (this.nativeUI) await this.promptInstall(this.downloadedVersion, false, this.downloadedCritical);
       return;
     }
 
@@ -167,7 +220,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
         version: this.version,
         channel: this.currentChannel(),
         platform: systemPlatform(),
-        arch: resolveArch(process.platform, systemArch(), this.options.archOverrides),
+        arch: this.currentArch(),
         deviceId: this.getDeviceId(),
       });
     } catch (error) {
@@ -215,7 +268,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
       return;
     }
     this.state = 'downloading';
-    if (this.nativeUI) this.createProgressBar();
+    if (this.nativeUI) this.createProgressBar(this.availableInfo?.critical === true);
     // Failures are reported through the 'error' listener.
     autoUpdater.downloadUpdate().catch(() => undefined);
   };
@@ -276,11 +329,13 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     autoUpdater.on('update-downloaded', (updateInfo) => {
       this.logger.info('[faynoSync] update-downloaded', updateInfo.version);
       this.progressBar?.setCompleted();
+      const critical = this.availableInfo?.critical === true;
       this.reset();
       this.state = 'downloaded';
       this.downloadedVersion = updateInfo.version;
+      this.downloadedCritical = critical;
       this.emit('update-downloaded', { version: updateInfo.version });
-      if (this.nativeUI) this.promptInstall(updateInfo.version, true);
+      if (this.nativeUI) this.promptInstall(updateInfo.version, true, critical);
     });
   };
 
@@ -323,6 +378,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     this.pendingResponse = null;
     this.availableInfo = null;
     this.downloadedVersion = null;
+    this.downloadedCritical = false;
     if (this.nativeUI) this.options.getWindow?.()?.setProgressBar(-1);
   };
 
@@ -336,15 +392,16 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     manualDownloadUrl: manualDownloadURL(response, process.platform),
   });
 
-  private createProgressBar = (): void => {
+  private createProgressBar = (critical: boolean): void => {
     if (this.options.showProgressBar === false) return;
     this.progressBar?.close();
 
     const progressBar = new ProgressBar({
       indeterminate: false,
       title: `${this.productName} update`,
-      text: 'Downloading update...',
+      text: critical ? 'Downloading critical update...' : 'Downloading update...',
       detail: '0 %',
+      ...(critical ? { style: CRITICAL_PROGRESS_STYLE } : {}),
     });
     progressBar
       .on('completed', () => {
@@ -363,7 +420,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
       message: `${this.productName} ${info.version} is available.`,
       detail: formatDetail(
         'Would you like to download it now? You will be asked to restart once it is ready.',
-        info.changelog
+        this.changelogFor(info)
       ),
       buttons: ['Download', 'Later'],
       defaultId: 0,
@@ -372,14 +429,14 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     return response === 0;
   };
 
-  private promptInstall = async (version: string, justDownloaded: boolean): Promise<void> => {
+  private promptInstall = async (version: string, justDownloaded: boolean, critical: boolean): Promise<void> => {
+    const subject = critical ? `A critical update to ${this.productName} ${version}` : `${this.productName} ${version}`;
     const { response } = await this.showMessage({
-      type: 'info',
-      message: justDownloaded
-        ? `${this.productName} ${version} has been downloaded.`
-        : `${this.productName} ${version} is ready to install.`,
-      detail:
-        'Restart the application to apply the update. Otherwise, it will be installed the next time you quit.',
+      type: critical ? 'warning' : 'info',
+      message: justDownloaded ? `${subject} has been downloaded.` : `${subject} is ready to install.`,
+      detail: critical
+        ? 'This update is critical. Restart the application now to apply it. Otherwise, it will be installed the next time you quit.'
+        : 'Restart the application to apply the update. Otherwise, it will be installed the next time you quit.',
       buttons: ['Restart Now', 'Later'],
       defaultId: 0,
       cancelId: 1,
@@ -398,7 +455,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
       message: `A new version of ${this.productName} is available.`,
       detail: formatDetail(
         'This update has to be installed manually. Would you like to download it now?',
-        info.changelog
+        this.changelogFor(info)
       ),
       buttons: ['Download', 'Later'],
       defaultId: 0,
@@ -430,6 +487,10 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     const channels = this.options.channels ?? { stable: 'stable' };
     return this.isBetaChannel() && channels.beta ? channels.beta : channels.stable;
   };
+
+  private currentArch = (): string => resolveArch(process.platform, systemArch(), this.options.archOverrides);
+
+  private changelogFor = (info: UpdateInfo): string => (this.options.showChangelog === false ? '' : info.changelog);
 
   private focusCheckIntervalMs = (): number =>
     this.options.focusCheckIntervalMs ?? DEFAULT_FOCUS_CHECK_INTERVAL_MS;

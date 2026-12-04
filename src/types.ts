@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron';
-import type { UpdateSource } from '@faynosync/sdk-js';
+import type { ReportOptions, UpdateSource } from '@faynosync/sdk-js';
 
 export interface Logger {
   info(...args: unknown[]): void;
@@ -10,7 +10,7 @@ export interface Logger {
 
 export interface UpdateChannels {
   readonly stable: string;
-  // Enables the "Beta Channel" menu checkbox when set.
+  // Enables the "Receive Beta Updates" menu checkbox when set.
   readonly beta?: string;
 }
 
@@ -42,6 +42,8 @@ export interface FaynoSyncUpdaterOptions {
   readonly allowDevChecks?: boolean;
   // Native UI only. Defaults to true.
   readonly showProgressBar?: boolean;
+  // Native UI only: include the release changelog in update dialogs. Defaults to true.
+  readonly showChangelog?: boolean;
   // Defaults to app.getName().
   readonly productName?: string;
   readonly timeoutMs?: number;
@@ -87,3 +89,6 @@ export interface FaynoSyncUpdaterEvents {
   // Not named 'error' on purpose: an unhandled EventEmitter 'error' would crash the main process.
   'update-error': [{ readonly error: Error; readonly phase: UpdateErrorPhase; readonly manual: boolean }];
 }
+
+// The rest of ReportOptions is filled by FaynoSyncUpdater.report().
+export type ReportEventOptions = Pick<ReportOptions, 'reportKey' | 'event' | 'details'>;

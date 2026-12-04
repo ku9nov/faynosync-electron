@@ -25,13 +25,29 @@ const updater = initFaynoSync({
 });
 
 app.whenReady().then(() => {
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate([{ label: 'Updates', submenu: updater.menuItems() }])
-  );
+  Menu.setApplicationMenu(Menu.buildFromTemplate(updater.menuTemplate()));
 });
 ```
 
-That is all for the default native UI: a check on startup, a check when the main window gains focus (at most every 30 minutes), a confirmation dialog, a progress window and a restart prompt. Critical releases download without asking. Releases without an electron-builder feed open the installer download in the browser.
+That is all for the default native UI: a check on startup, a check when the main window gains focus (at most every 30 minutes), a confirmation dialog, a progress window and a restart prompt. Critical releases download without asking, with a red progress window and a warning restart prompt. Releases without an electron-builder feed open the installer download in the browser.
+
+## Menu
+
+`updater.menuTemplate()` returns a complete application menu:
+
+- macOS: the app menu holds About, "Check for Updates…" and "Receive Beta Updates", then Services, Hide, Hide Others, Show All and Quit.
+- Windows and Linux: the update items go into the Help menu.
+- Both: the standard File, Edit, View and Window menus.
+
+It is a plain template, so add your own menus before building it:
+
+```ts
+const template = updater.menuTemplate();
+template.splice(template.length - 1, 0, { label: 'Tools', submenu: [...] });
+Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+```
+
+For a menu you build yourself, `updater.menuItems()` returns just the update items.
 
 ## Options
 
@@ -41,7 +57,7 @@ That is all for the default native UI: a check on startup, a check when the main
 | `edgeURL` | | CDN edge URL, tried before the API. |
 | `owner`, `appName` | required | App owner and name in faynoSync. |
 | `version` | `app.getVersion()` | Version reported to faynoSync. |
-| `channels` | `{ stable: 'stable' }` | Channel names. Setting `beta` adds a "Beta Channel" checkbox to `menuItems()`; the choice is stored in `userData`. |
+| `channels` | `{ stable: 'stable' }` | Channel names. Setting `beta` adds a "Receive Beta Updates" checkbox to the menu; the choice is stored in `userData`. |
 | `archOverrides` | | Arch to report per platform, e.g. `{ darwin: 'universal' }` for universal macOS builds. |
 | `ui` | `'native'` | `'none'` shows nothing and only emits events. |
 | `autoDownload` | `false` | Download without asking. |
@@ -49,6 +65,7 @@ That is all for the default native UI: a check on startup, a check when the main
 | `allowDevChecks` | `false` | Check for updates when the app is not packaged. See [Testing in development](#testing-in-development). |
 | `focusCheckIntervalMs` | 30 minutes | Minimum gap between focus-triggered checks, counted from startup. `0` disables them. |
 | `showProgressBar` | `true` | Native progress window during download. |
+| `showChangelog` | `true` | Include the release changelog in native update dialogs. |
 | `deviceId` | persisted UUID | Device id for telemetry and staged rollouts. |
 | `getWindow` | | Main window: dialogs attach to it, its focus triggers checks, it shows dock/taskbar progress. |
 | `onBeforeQuitAndInstall` | | Runs before the restart, e.g. to bypass a hide-on-close handler. |
@@ -100,11 +117,17 @@ By default nothing is checked while the app is not packaged (`electron .`). Set 
 
 ## Reports and device id
 
-`updater.client` is the underlying `@faynosync/sdk-js` client, and `updater.getDeviceId()` returns the id sent with update checks. Use both for `reportEvent` so reports and checks count as the same device:
+`updater.report()` sends a faynoSync report with the same app name, version, current channel (stable or beta), platform, arch (including `archOverrides`) and device id as update checks, so reports and checks count as the same device:
 
 ```ts
-await updater.client.reportEvent({ reportKey, deviceId: updater.getDeviceId(), ... });
+await updater.report({
+  reportKey,
+  event: { type: 'crash', reason: 'renderer gone' },
+  details: { exitCode: 1 },
+});
 ```
+
+The `ReportEvent`, `ReportEventType` and `ReportResponse` types are re-exported from this package. `updater.client` (the underlying `@faynosync/sdk-js` client) and `updater.getDeviceId()` stay available for other calls.
 
 ## Build and upload requirements
 

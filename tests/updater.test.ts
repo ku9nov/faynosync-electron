@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events';
-import { Client, type UpdateResponse } from '@faynosync/sdk-js';
+import { Client, type ReportResponse, type UpdateResponse } from '@faynosync/sdk-js';
 
 jest.mock('electron', () => ({
   app: {
     isPackaged: true,
+    name: 'Test',
     getName: () => 'Test',
     getVersion: () => '1.0.0',
     getPath: () => '/tmp',
@@ -42,7 +43,8 @@ jest.mock('../src/storage', () => ({
 
 import { app, dialog, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
-import { readDeviceId } from '../src/storage';
+import ProgressBar from 'electron-progressbar';
+import { readDeviceId, readSettings } from '../src/storage';
 import { FaynoSyncUpdater } from '../src/updater';
 import type { FaynoSyncUpdaterOptions } from '../src/types';
 
@@ -66,6 +68,21 @@ const response = (overrides: Partial<UpdateResponse> = {}): UpdateResponse => ({
 });
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+const withPlatform = (platform: NodeJS.Platform, fn: () => void) => {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: platform });
+  try {
+    fn();
+  } finally {
+    Object.defineProperty(process, 'platform', original);
+  }
+};
+
+const messageBoxCalls = () =>
+  (jest.mocked(dialog.showMessageBox).mock.calls as unknown as [Electron.MessageBoxOptions][]).map(([opts]) => opts);
+
+const itemKeys = (items: Electron.MenuItemConstructorOptions[]) => items.map((item) => item.role ?? item.label ?? item.type);
 
 const setup = (extra: Partial<FaynoSyncUpdaterOptions> = {}, res: UpdateResponse | Error = response()) => {
   const updater = new FaynoSyncUpdater({ ...options, logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() }, ...extra });
@@ -154,6 +171,63 @@ describe('FaynoSyncUpdater basics', () => {
       await updater.checkForUpdates();
       expect(check).toHaveBeenCalledTimes(1);
       expect((updaterMock as unknown as Record<string, unknown>).forceDevUpdateConfig).toBe(true);
+    });
+  });
+});
+
+describe('menus', () => {
+  const betaOptions = { ...options, channels: { stable: 'stable', beta: 'nightly' } };
+
+  it('offers the beta toggle only when a beta channel is set', () => {
+    expect(itemKeys(new FaynoSyncUpdater(options).menuItems())).toEqual(['Check for Updates…']);
+    expect(itemKeys(new FaynoSyncUpdater(betaOptions).menuItems())).toEqual(['Check for Updates…', 'Receive Beta Updates']);
+  });
+
+  it('puts the update items in the app menu on macOS', () => {
+    withPlatform('darwin', () => {
+      const [appMenu, ...rest] = new FaynoSyncUpdater(betaOptions).menuTemplate();
+      expect(appMenu.label).toBe('Test');
+      expect(itemKeys(appMenu.submenu as Electron.MenuItemConstructorOptions[])).toEqual([
+        'about', 'Check for Updates…', 'Receive Beta Updates', 'separator', 'services', 'separator',
+        'hide', 'hideOthers', 'unhide', 'separator', 'quit',
+      ]);
+      expect(itemKeys(rest)).toEqual(['fileMenu', 'editMenu', 'viewMenu', 'windowMenu']);
+    });
+  });
+
+  it('puts the update items in Help on Windows and Linux', () => {
+    withPlatform('win32', () => {
+      const template = new FaynoSyncUpdater(betaOptions).menuTemplate();
+      expect(itemKeys(template)).toEqual(['fileMenu', 'editMenu', 'viewMenu', 'windowMenu', 'help']);
+      const help = template[template.length - 1];
+      expect(help.label).toBe('Help');
+      expect(itemKeys(help.submenu as Electron.MenuItemConstructorOptions[])).toEqual(['Check for Updates…', 'Receive Beta Updates']);
+    });
+  });
+});
+
+describe('report', () => {
+  it('fills the fields an update check uses, including the current channel and arch override', async () => {
+    jest.mocked(readSettings).mockReturnValueOnce({ betaChannel: true });
+    const updater = new FaynoSyncUpdater({
+      ...options,
+      channels: { stable: 'stable', beta: 'nightly' },
+      archOverrides: { [process.platform]: 'universal' },
+    });
+    const reportEvent = jest.spyOn(updater.client, 'reportEvent').mockResolvedValue({} as ReportResponse);
+
+    await updater.report({ reportKey: 'key', event: { type: 'crash', reason: 'boom' }, details: { a: 1 } });
+
+    expect(reportEvent).toHaveBeenCalledWith({
+      reportKey: 'key',
+      event: { type: 'crash', reason: 'boom' },
+      details: { a: 1 },
+      deviceId: 'stored-id',
+      appName: 'App',
+      version: '1.0.0',
+      channel: 'nightly',
+      platform: process.platform,
+      arch: 'universal',
     });
   });
 });
@@ -288,9 +362,45 @@ describe("ui: 'native'", () => {
     updaterMock.emit('update-available', { version: '1.1.0' });
     await flush();
     expect(updaterMock.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(ProgressBar).mock.calls[0][0]).not.toHaveProperty('style');
 
     updaterMock.emit('error', new Error('socket hang up'));
     expect(dialog.showErrorBox).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [undefined, true],
+    [false, false],
+  ])('showChangelog %s shows the changelog: %s', async (showChangelog, shown) => {
+    jest.mocked(dialog.showMessageBox).mockResolvedValue({ response: 1, checkboxChecked: false });
+    const { updater } = setup({ showChangelog });
+    await updater.checkForUpdates();
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    await flush();
+    expect(messageBoxCalls()[0].detail?.includes('- fixes')).toBe(shown);
+  });
+
+  it('marks a critical update in the progress window and the restart prompt', async () => {
+    jest.mocked(dialog.showMessageBox).mockResolvedValue({ response: 1, checkboxChecked: false });
+    const { updater } = setup({}, response({ critical: true }));
+    await updater.checkForUpdates();
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    await flush();
+
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+    expect(jest.mocked(ProgressBar).mock.calls[0][0]).toEqual(
+      expect.objectContaining({ text: 'Downloading critical update...', style: expect.objectContaining({ value: { background: '#d32f2f' } }) })
+    );
+
+    updaterMock.emit('update-downloaded', { version: '1.1.0' });
+    await flush();
+    await updater.checkForUpdates();
+
+    const prompts = messageBoxCalls();
+    expect(prompts).toHaveLength(2);
+    for (const prompt of prompts) {
+      expect(prompt).toEqual(expect.objectContaining({ type: 'warning', message: expect.stringContaining('critical') }));
+    }
   });
 
   it('opens the installer for a manual-only update', async () => {
