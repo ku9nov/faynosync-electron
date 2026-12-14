@@ -69,6 +69,9 @@ const response = (overrides: Partial<UpdateResponse> = {}): UpdateResponse => ({
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
+const feedOnlyResponse = (updateUrl: string) =>
+  response({ packageUrls: [{ package: 'yml', url: `${base}/latest-mac.yml` }], updateUrl });
+
 const withPlatform = (platform: NodeJS.Platform, fn: () => void) => {
   const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
   Object.defineProperty(process, 'platform', { value: platform });
@@ -355,9 +358,9 @@ describe("ui: 'native'", () => {
     expect(check).toHaveBeenCalledTimes(2);
   });
 
-  it('downloads after Download and shows an error box when it fails', async () => {
+  it('downloads after Download and shows an error box when it fails without an installer to offer', async () => {
     jest.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0, checkboxChecked: false });
-    const { updater } = setup();
+    const { updater } = setup({}, feedOnlyResponse(''));
     await updater.checkForUpdates();
     updaterMock.emit('update-available', { version: '1.1.0' });
     await flush();
@@ -366,6 +369,21 @@ describe("ui: 'native'", () => {
 
     updaterMock.emit('error', new Error('socket hang up'));
     expect(dialog.showErrorBox).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers the installer when a download fails', async () => {
+    jest.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0, checkboxChecked: false });
+    const { updater } = setup({ autoDownload: true }, feedOnlyResponse('https://example.com/download'));
+    await updater.checkForUpdates();
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    await flush();
+
+    updaterMock.emit('error', new Error('socket hang up'));
+    await flush();
+
+    expect(dialog.showErrorBox).not.toHaveBeenCalled();
+    expect(messageBoxCalls()[0]).toEqual(expect.objectContaining({ type: 'error', buttons: ['Download Manually', 'Close'] }));
+    expect(shell.openExternal).toHaveBeenCalledWith('https://example.com/download');
   });
 
   it.each([
@@ -410,11 +428,126 @@ describe("ui: 'native'", () => {
     expect(shell.openExternal).toHaveBeenCalledWith('https://example.com/download');
   });
 
+  it('tells a manual check that a download is running', async () => {
+    const { updater } = setup({ autoDownload: true });
+    await updater.checkForUpdates();
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    await flush();
+
+    await updater.checkForUpdates(true);
+    expect(messageBoxCalls()[0].message).toContain('already in progress');
+  });
+
   it('ignores the Squirrel.Mac race error', async () => {
     const { updater, events } = setup();
     await updater.checkForUpdates();
     updaterMock.emit('error', new Error('The command is disabled and cannot be executed'));
     expect(events.some(([name]) => name === 'update-error')).toBe(false);
     expect(dialog.showErrorBox).not.toHaveBeenCalled();
+  });
+});
+
+describe('dialogs hooks', () => {
+  it('replaces the download confirmation', async () => {
+    const confirmDownload = jest.fn().mockResolvedValue(true);
+    const { updater } = setup({ dialogs: { confirmDownload } });
+    await updater.checkForUpdates();
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    await flush();
+
+    expect(confirmDownload).toHaveBeenCalledWith(expect.objectContaining({ version: '1.1.0', changelog: '- fixes' }));
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+    expect(updaterMock.downloadUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a failing hook as Later', async () => {
+    const confirmDownload = jest.fn().mockRejectedValue(new Error('renderer gone'));
+    const { updater, check } = setup({ dialogs: { confirmDownload } });
+    await updater.checkForUpdates();
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    await flush();
+
+    expect(updaterMock.downloadUpdate).not.toHaveBeenCalled();
+    await updater.checkForUpdates();
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('replaces the restart prompt and installs on true', async () => {
+    const confirmInstall = jest.fn().mockReturnValue(true);
+    const { updater } = setup({ autoDownload: true, dialogs: { confirmInstall } }, response({ critical: true }));
+    await updater.checkForUpdates();
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    await flush();
+    updaterMock.emit('update-downloaded', { version: '1.1.0' });
+    await flush();
+    await flush();
+
+    expect(confirmInstall).toHaveBeenCalledWith({ version: '1.1.0', critical: true });
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+    expect(updaterMock.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it('replaces the manual download prompt', async () => {
+    const confirmManualDownload = jest.fn().mockResolvedValue(true);
+    const { updater } = setup({ dialogs: { confirmManualDownload } }, response({ packageUrls: [], updateUrl: 'https://example.com/download' }));
+    await updater.checkForUpdates();
+
+    expect(confirmManualDownload).toHaveBeenCalledWith(expect.objectContaining({ downloadable: false }));
+    expect(shell.openExternal).toHaveBeenCalledWith('https://example.com/download');
+  });
+
+  it('replaces the up-to-date message for manual checks only', async () => {
+    const upToDate = jest.fn();
+    const { updater } = setup({ dialogs: { upToDate } }, response({ updateAvailable: false }));
+    await updater.checkForUpdates();
+    expect(upToDate).not.toHaveBeenCalled();
+
+    await updater.checkForUpdates(true);
+    expect(upToDate).toHaveBeenCalledWith({ version: '1.0.0' });
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+  });
+
+  it('replaces the error dialog and passes the installer URL', async () => {
+    const error = jest.fn();
+    const { updater } = setup({ autoDownload: true, dialogs: { error } }, feedOnlyResponse('https://example.com/download'));
+    await updater.checkForUpdates();
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    await flush();
+    updaterMock.emit('error', new Error('socket hang up'));
+
+    expect(error).toHaveBeenCalledWith({
+      error: expect.objectContaining({ message: 'socket hang up' }),
+      phase: 'download',
+      manualDownloadUrl: 'https://example.com/download',
+    });
+    expect(dialog.showErrorBox).not.toHaveBeenCalled();
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+  });
+
+  it('replaces the busy message for manual checks only', async () => {
+    const busy = jest.fn();
+    const { updater } = setup({ autoDownload: true, dialogs: { busy } });
+    await updater.checkForUpdates();
+
+    await updater.checkForUpdates();
+    expect(busy).not.toHaveBeenCalled();
+    await updater.checkForUpdates(true);
+    expect(busy).toHaveBeenLastCalledWith({ phase: 'check' });
+
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    await flush();
+    await updater.checkForUpdates(true);
+    expect(busy).toHaveBeenLastCalledWith({ phase: 'download' });
+    expect(busy).toHaveBeenCalledTimes(2);
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+  });
+
+  it("is not used with ui: 'none'", async () => {
+    const confirmDownload = jest.fn().mockResolvedValue(true);
+    const { updater } = setup({ ui: 'none', dialogs: { confirmDownload } });
+    await updater.checkForUpdates();
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    await flush();
+    expect(confirmDownload).not.toHaveBeenCalled();
   });
 });

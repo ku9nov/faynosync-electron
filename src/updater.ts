@@ -14,10 +14,13 @@ import ProgressBar from 'electron-progressbar';
 import { Client, systemArch, systemPlatform, type ReportResponse, type UpdateResponse } from '@faynosync/sdk-js';
 import { readDeviceId, readSettings, writeSettings, type UpdateSettings } from './storage';
 import type {
+  BusyContext,
   FaynoSyncUpdaterEvents,
   FaynoSyncUpdaterOptions,
   Logger,
+  InstallPromptContext,
   ReportEventOptions,
+  UpdateErrorContext,
   UpdateErrorPhase,
   UpdateInfo,
 } from './types';
@@ -187,7 +190,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
 
     if (this.state === 'downloaded' && this.downloadedVersion) {
       this.emit('update-downloaded', { version: this.downloadedVersion });
-      if (this.nativeUI) await this.promptInstall(this.downloadedVersion, false, this.downloadedCritical);
+      if (this.nativeUI) await this.promptInstall({ version: this.downloadedVersion, critical: this.downloadedCritical }, false);
       return;
     }
 
@@ -198,12 +201,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     }
 
     if (this.state === 'checking' || this.state === 'downloading') {
-      if (interactive && this.nativeUI) {
-        await this.showMessage({
-          type: 'info',
-          message: "An update is already in progress. Please wait until it's finished.",
-        });
-      }
+      if (interactive && this.nativeUI) await this.showBusy({ phase: this.state === 'downloading' ? 'download' : 'check' });
       return;
     }
 
@@ -335,7 +333,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
       this.downloadedVersion = updateInfo.version;
       this.downloadedCritical = critical;
       this.emit('update-downloaded', { version: updateInfo.version });
-      if (this.nativeUI) this.promptInstall(updateInfo.version, true, critical);
+      if (this.nativeUI) this.promptInstall({ version: updateInfo.version, critical }, true);
     });
   };
 
@@ -356,17 +354,13 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
   private fail = (phase: UpdateErrorPhase, cause: unknown): void => {
     const error = cause instanceof Error ? cause : new Error(String(cause));
     const manual = this.isManualCheck;
+    const manualDownloadUrl = phase === 'download' ? (this.availableInfo?.manualDownloadUrl ?? null) : null;
     this.logger.error(`[faynoSync] ${phase} failed:`, error);
     this.reset();
     this.emit('update-error', { error, phase, manual });
 
-    if (!this.nativeUI) return;
     // A failed download is always reported: the user explicitly asked for it.
-    if (phase === 'download') {
-      dialog.showErrorBox('Update failed', `The update could not be downloaded. Please try again.\n\n${error.message}`);
-    } else if (manual) {
-      this.showMessage({ type: 'error', message: 'Unable to check for updates.', detail: error.message });
-    }
+    if (this.nativeUI && (phase === 'download' || manual)) this.showError({ error, phase, manualDownloadUrl });
   };
 
   private reset = (): void => {
@@ -414,7 +408,63 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     this.progressBar = progressBar;
   };
 
-  private confirmDownload = async (info: UpdateInfo): Promise<boolean> => {
+  // A dialog that throws counts as "Later", so the updater never stays stuck in 'available'.
+  private ask = async <T>(name: string, show: () => T | Promise<T>, fallback: T): Promise<T> => {
+    try {
+      return await show();
+    } catch (error) {
+      this.logger.error(`[faynoSync] ${name} dialog failed:`, error);
+      return fallback;
+    }
+  };
+
+  private confirmDownload = (info: UpdateInfo): Promise<boolean> => {
+    const custom = this.options.dialogs?.confirmDownload;
+    return this.ask('confirmDownload', () => (custom ? custom(info) : this.nativeConfirmDownload(info)), false);
+  };
+
+  private promptInstall = async (context: InstallPromptContext, justDownloaded: boolean): Promise<void> => {
+    const custom = this.options.dialogs?.confirmInstall;
+    const install = await this.ask(
+      'confirmInstall',
+      () => (custom ? custom(context) : this.nativeConfirmInstall(context, justDownloaded)),
+      false
+    );
+    if (install) this.quitAndInstall();
+  };
+
+  private promptManualDownload = async (info: UpdateInfo): Promise<void> => {
+    const url = info.manualDownloadUrl;
+    if (!url) {
+      this.logger.warn('[faynoSync] update is available but has no download URL');
+      return;
+    }
+    const custom = this.options.dialogs?.confirmManualDownload;
+    const open = await this.ask(
+      'confirmManualDownload',
+      () => (custom ? custom(info) : this.nativeConfirmManualDownload(info)),
+      false
+    );
+    if (open) await this.openExternal(url);
+  };
+
+  private showUpToDate = (): Promise<void> => {
+    const custom = this.options.dialogs?.upToDate;
+    const context = { version: this.version };
+    return this.ask('upToDate', () => (custom ? custom(context) : this.nativeUpToDate()), undefined);
+  };
+
+  private showBusy = (context: BusyContext): Promise<void> => {
+    const custom = this.options.dialogs?.busy;
+    return this.ask('busy', () => (custom ? custom(context) : this.nativeBusy()), undefined);
+  };
+
+  private showError = (context: UpdateErrorContext): Promise<void> => {
+    const custom = this.options.dialogs?.error;
+    return this.ask('error', () => (custom ? custom(context) : this.nativeError(context)), undefined);
+  };
+
+  private nativeConfirmDownload = async (info: UpdateInfo): Promise<boolean> => {
     const { response } = await this.showMessage({
       type: 'info',
       message: `${this.productName} ${info.version} is available.`,
@@ -429,7 +479,10 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     return response === 0;
   };
 
-  private promptInstall = async (version: string, justDownloaded: boolean, critical: boolean): Promise<void> => {
+  private nativeConfirmInstall = async (
+    { version, critical }: InstallPromptContext,
+    justDownloaded: boolean
+  ): Promise<boolean> => {
     const subject = critical ? `A critical update to ${this.productName} ${version}` : `${this.productName} ${version}`;
     const { response } = await this.showMessage({
       type: critical ? 'warning' : 'info',
@@ -441,15 +494,10 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
       defaultId: 0,
       cancelId: 1,
     });
-    if (response === 0) this.quitAndInstall();
+    return response === 0;
   };
 
-  private promptManualDownload = async (info: UpdateInfo): Promise<void> => {
-    if (!info.manualDownloadUrl) {
-      this.logger.warn('[faynoSync] update is available but has no download URL');
-      return;
-    }
-
+  private nativeConfirmManualDownload = async (info: UpdateInfo): Promise<boolean> => {
     const { response } = await this.showMessage({
       type: 'info',
       message: `A new version of ${this.productName} is available.`,
@@ -461,15 +509,51 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
       defaultId: 0,
       cancelId: 1,
     });
-    if (response === 0) await shell.openExternal(info.manualDownloadUrl);
+    return response === 0;
   };
 
-  private showUpToDate = (): Promise<MessageBoxReturnValue> =>
-    this.showMessage({
+  private nativeUpToDate = async (): Promise<void> => {
+    await this.showMessage({
       type: 'info',
       message: "You're up to date!",
       detail: `${this.productName} ${this.version} is the latest version.`,
     });
+  };
+
+  private nativeBusy = async (): Promise<void> => {
+    await this.showMessage({
+      type: 'info',
+      message: "An update is already in progress. Please wait until it's finished.",
+    });
+  };
+
+  private nativeError = async ({ error, phase, manualDownloadUrl }: UpdateErrorContext): Promise<void> => {
+    if (phase === 'check') {
+      await this.showMessage({ type: 'error', message: 'Unable to check for updates.', detail: error.message });
+      return;
+    }
+    if (!manualDownloadUrl) {
+      dialog.showErrorBox('Update failed', `The update could not be downloaded. Please try again.\n\n${error.message}`);
+      return;
+    }
+    const { response } = await this.showMessage({
+      type: 'error',
+      message: 'The update could not be downloaded.',
+      detail: `You can download the installer and install it manually.\n\n${error.message}`,
+      buttons: ['Download Manually', 'Close'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) await this.openExternal(manualDownloadUrl);
+  };
+
+  private openExternal = async (url: string): Promise<void> => {
+    try {
+      await shell.openExternal(url);
+    } catch (error) {
+      this.logger.error('[faynoSync] unable to open the download URL:', error);
+    }
+  };
 
   private showMessage = (options: Omit<MessageBoxOptions, 'title'>): Promise<MessageBoxReturnValue> => {
     const win: BrowserWindow | null | undefined = this.options.getWindow?.();

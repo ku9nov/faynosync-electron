@@ -9,16 +9,21 @@ export const initFaynoSync = (options: FaynoSyncUpdaterOptions): FaynoSyncUpdate
 
 export { FaynoSyncUpdater } from './updater';
 export type {
+  BusyContext,
   CheckContext,
   DownloadProgress,
   FaynoSyncUpdaterEvents,
   FaynoSyncUpdaterOptions,
+  InstallPromptContext,
   Logger,
   ReportEventOptions,
   UpdateChannels,
+  UpdateDialogs,
+  UpdateErrorContext,
   UpdateErrorPhase,
   UpdateInfo,
   UpdaterUI,
+  UpToDateContext,
 } from './types';
 // Re-exported because @faynosync/sdk-js may be installed nested and not importable by the app.
 export type { ReportEvent, ReportEventType, ReportResponse } from '@faynosync/sdk-js';

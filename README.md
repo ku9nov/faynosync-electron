@@ -29,7 +29,7 @@ app.whenReady().then(() => {
 });
 ```
 
-That is all for the default native UI: a check on startup, a check when the main window gains focus (at most every 30 minutes), a confirmation dialog, a progress window and a restart prompt. Critical releases download without asking, with a red progress window and a warning restart prompt. Releases without an electron-builder feed open the installer download in the browser.
+That is all for the default native UI: a check on startup, a check when the main window gains focus (at most every 30 minutes), a confirmation dialog, a progress window and a restart prompt. Critical releases download without asking, with a red progress window and a warning restart prompt. Releases without an electron-builder feed open the installer download in the browser, and so does a failed download when the release has an installer. Any of these dialogs can be replaced, see [Custom dialogs](#custom-dialogs).
 
 ## Menu
 
@@ -69,13 +69,52 @@ For a menu you build yourself, `updater.menuItems()` returns just the update ite
 | `deviceId` | persisted UUID | Device id for telemetry and staged rollouts. |
 | `getWindow` | | Main window: dialogs attach to it, its focus triggers checks, it shows dock/taskbar progress. |
 | `onBeforeQuitAndInstall` | | Runs before the restart, e.g. to bypass a hide-on-close handler. |
+| `dialogs` | | Replaces individual native dialogs. See [Custom dialogs](#custom-dialogs). |
 | `productName` | `app.getName()` | Name used in dialogs. |
 | `logger` | `console` | Any `{ info, warn, error }` logger, e.g. `electron-log`. |
 | `timeoutMs` | `15000` | faynoSync request timeout. |
 
+## Custom dialogs
+
+With the default `ui: 'native'`, `dialogs` replaces only the dialogs you pass; the rest, the progress window and all update logic stay as they are. Use it for your own texts and translations, a rendered changelog, or a modal in your own window.
+
+| Hook | Called when | Return |
+| --- | --- | --- |
+| `confirmDownload(info)` | An update is available and is not downloaded automatically. | `true` downloads it. |
+| `confirmInstall({ version, critical })` | The update is downloaded, or a manual check finds it downloaded. | `true` restarts now; otherwise it installs on quit. |
+| `confirmManualDownload(info)` | The release has no electron-builder feed. | `true` opens `info.manualDownloadUrl`. |
+| `upToDate({ version })` | A user-initiated check finds nothing. | |
+| `busy({ phase })` | The user asks for a check while one is running (`'check'`) or an update is downloading (`'download'`). | |
+| `error({ error, phase, manualDownloadUrl })` | A download fails, or a user-initiated check fails. `manualDownloadUrl` is the installer to offer after a failed download, if the release has one. | |
+
+Hooks may return a value or a promise. A hook that throws or rejects counts as "Later".
+
+A modal in the renderer, through your own IPC:
+
+```ts
+const askRenderer = (channel: string, payload: unknown): Promise<boolean> =>
+  new Promise((resolve) => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed()) return resolve(false);
+    ipcMain.once(`${channel}:reply`, (_event, answer: boolean) => resolve(answer === true));
+    win.webContents.send(channel, payload);
+  });
+
+const updater = initFaynoSync({
+  ...options,
+  getWindow: () => mainWindow,
+  dialogs: {
+    confirmDownload: (info) => askRenderer('update:confirm-download', info),
+    confirmInstall: (context) => askRenderer('update:confirm-install', context),
+  },
+});
+```
+
+Always settle the promise: until `confirmDownload` returns, the update waits for a decision and background checks are skipped.
+
 ## Custom UI
 
-Set `ui: 'none'` and drive your own UI from events:
+For a fully custom flow, set `ui: 'none'` and drive your own UI from events. `dialogs` is not used then:
 
 ```ts
 const updater = initFaynoSync({ ...options, ui: 'none', checkOnStartup: false });

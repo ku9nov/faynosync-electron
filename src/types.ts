@@ -52,6 +52,45 @@ export interface FaynoSyncUpdaterOptions {
   readonly getWindow?: () => BrowserWindow | null;
   // Runs right before quitAndInstall, e.g. to bypass a hide-on-close handler.
   readonly onBeforeQuitAndInstall?: () => void;
+  // Native UI only: replaces individual dialogs, the rest stay native.
+  readonly dialogs?: UpdateDialogs;
+}
+
+export interface InstallPromptContext {
+  readonly version: string;
+  readonly critical: boolean;
+}
+
+export interface BusyContext {
+  // What is still running when the user asks for a check.
+  readonly phase: 'check' | 'download';
+}
+
+export interface UpToDateContext {
+  readonly version: string;
+}
+
+export interface UpdateErrorContext {
+  readonly error: Error;
+  readonly phase: UpdateErrorPhase;
+  // Installer to offer instead, known only when a download failed.
+  readonly manualDownloadUrl: string | null;
+}
+
+// Each hook replaces one native dialog. A hook that throws or rejects counts as "Later".
+export interface UpdateDialogs {
+  // true starts the download.
+  readonly confirmDownload?: (info: UpdateInfo) => boolean | Promise<boolean>;
+  // true restarts and installs now; otherwise the update is installed on quit.
+  readonly confirmInstall?: (context: InstallPromptContext) => boolean | Promise<boolean>;
+  // For releases without an electron-builder feed; true opens info.manualDownloadUrl in the browser.
+  readonly confirmManualDownload?: (info: UpdateInfo) => boolean | Promise<boolean>;
+  // After a user-initiated check finds nothing.
+  readonly upToDate?: (context: UpToDateContext) => void | Promise<void>;
+  // When the user asks for a check while one is running or an update is downloading.
+  readonly busy?: (context: BusyContext) => void | Promise<void>;
+  // After a failed download or a failed user-initiated check.
+  readonly error?: (context: UpdateErrorContext) => void | Promise<void>;
 }
 
 export interface UpdateInfo {

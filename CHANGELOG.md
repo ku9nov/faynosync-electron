@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- `dialogs` option: replace individual native dialogs (`confirmDownload`, `confirmInstall`, `confirmManualDownload`, `upToDate`, `busy`, `error`) while keeping the rest of the native UI. A hook that throws or rejects counts as "Later". Types `UpdateDialogs`, `InstallPromptContext`, `UpToDateContext`, `BusyContext` and `UpdateErrorContext` are exported.
+- After a failed download, the native UI offers the release installer ("Download Manually") when there is one, instead of only an error box.
+
 ## 0.3.0
 
 ### Added
