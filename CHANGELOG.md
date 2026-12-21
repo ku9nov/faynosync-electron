@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+### Added
+
+- `downloadToken` option for private faynoSync apps in `strict` mode: sent as `X-Download-Token` with the update check and every electron-updater request.
+
+### Fixed
+
+- Differential download no longer falls back to a full download when the update URL is not on `s3.amazonaws.com` (private apps, other S3-compatible storage): ranges are requested one at a time.
+
 ## 0.4.0
 
 ### Added

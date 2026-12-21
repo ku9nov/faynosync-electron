@@ -11,7 +11,14 @@ import {
 // Named import keeps `autoUpdater` a lazy property access in the CJS output.
 import { autoUpdater } from 'electron-updater';
 import ProgressBar from 'electron-progressbar';
-import { Client, systemArch, systemPlatform, type ReportResponse, type UpdateResponse } from '@faynosync/sdk-js';
+import {
+  Client,
+  DOWNLOAD_TOKEN_HEADER,
+  systemArch,
+  systemPlatform,
+  type ReportResponse,
+  type UpdateResponse,
+} from '@faynosync/sdk-js';
 import { readDeviceId, readSettings, writeSettings, type UpdateSettings } from './storage';
 import type {
   BusyContext,
@@ -83,6 +90,9 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
     if (this.options.allowDevChecks) autoUpdater.forceDevUpdateConfig = true;
+    if (this.options.downloadToken) {
+      autoUpdater.requestHeaders = { ...autoUpdater.requestHeaders, [DOWNLOAD_TOKEN_HEADER]: this.options.downloadToken };
+    }
     this.registerUpdaterEvents();
 
     if (this.focusCheckIntervalMs() > 0) {
@@ -220,6 +230,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
         platform: systemPlatform(),
         arch: this.currentArch(),
         deviceId: this.getDeviceId(),
+        downloadToken: this.options.downloadToken,
       });
     } catch (error) {
       this.fail('check', error);
@@ -247,7 +258,9 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     }
 
     this.pendingResponse = response;
-    autoUpdater.setFeedURL({ provider: 'generic', url: feedURL });
+    // Object storage answers a multi-range request with the whole file, and electron-updater only knows that
+    // for s3.amazonaws.com URLs; a private app's URL is the faynoSync API, so differential download fell back to full.
+    autoUpdater.setFeedURL({ provider: 'generic', url: feedURL, useMultipleRangeRequest: false });
     // The outcome is handled by the listeners in registerUpdaterEvents.
     autoUpdater
       .checkForUpdates()

@@ -20,6 +20,8 @@ export type UpdaterUI = 'native' | 'none';
 export interface FaynoSyncUpdaterOptions {
   readonly baseURL: string;
   readonly edgeURL?: string;
+  // Private faynoSync apps: sent with the check and with every electron-updater request (feed, installer, blockmaps).
+  readonly downloadToken?: string;
   readonly owner: string;
   readonly appName: string;
   // Defaults to app.getVersion().

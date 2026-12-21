@@ -151,6 +151,21 @@ describe('FaynoSyncUpdater basics', () => {
     expect(check).toHaveBeenCalledWith(expect.objectContaining({ arch: 'universal', deviceId: 'stored-id', version: '1.0.0' }));
   });
 
+  it('sends the download token with the check and with electron-updater requests', async () => {
+    const mock = updaterMock as unknown as Record<string, unknown>;
+    mock.requestHeaders = { 'X-Existing': '1' };
+    const { updater, check } = setup({ ui: 'none', downloadToken: 'fnd_secret' });
+    await updater.checkForUpdates();
+    expect(check).toHaveBeenCalledWith(expect.objectContaining({ downloadToken: 'fnd_secret' }));
+    expect(mock.requestHeaders).toEqual({ 'X-Existing': '1', 'X-Download-Token': 'fnd_secret' });
+    delete mock.requestHeaders;
+  });
+
+  it('leaves electron-updater headers alone without a download token', () => {
+    setup({ ui: 'none' });
+    expect((updaterMock as unknown as Record<string, unknown>).requestHeaders).toBeUndefined();
+  });
+
   describe('unpacked app', () => {
     const electronApp = app as { isPackaged: boolean };
 
@@ -239,7 +254,7 @@ describe("ui: 'none'", () => {
   it('announces an update and waits for downloadUpdate', async () => {
     const { updater, events } = setup({ ui: 'none' });
     await updater.checkForUpdates(true);
-    expect(updaterMock.setFeedURL).toHaveBeenCalledWith({ provider: 'generic', url: `${base}/` });
+    expect(updaterMock.setFeedURL).toHaveBeenCalledWith({ provider: 'generic', url: `${base}/`, useMultipleRangeRequest: false });
 
     updaterMock.emit('update-available', { version: '1.1.0' });
     await flush();
