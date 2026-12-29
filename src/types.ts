@@ -41,6 +41,7 @@ export interface FaynoSyncUpdaterOptions {
   // Defaults to true.
   readonly checkOnStartup?: boolean;
   // Check for updates when the app is not packaged (electron .). Installing still needs a packaged app. Defaults to false.
+  // Also accepts http://localhost links from the server; otherwise only https links are used.
   readonly allowDevChecks?: boolean;
   // Native UI only. Defaults to true.
   readonly showProgressBar?: boolean;
@@ -64,18 +65,21 @@ export interface InstallPromptContext {
 }
 
 export interface BusyContext {
-  // What is still running when the user asks for a check.
+  // What is still running when the user asks for a check. An update that waits for the user's decision counts as 'check'.
   readonly phase: 'check' | 'download';
 }
 
 export interface UpToDateContext {
   readonly version: string;
+  // Set when a newer version exists but its minimumSystemVersion is above this OS.
+  readonly unsupportedVersion?: string;
 }
 
 export interface UpdateErrorContext {
   readonly error: Error;
   readonly phase: UpdateErrorPhase;
-  // Installer to offer instead, known only when a download failed.
+  // Installer to offer instead, known only when a download failed because of the network. After any other failure,
+  // such as a wrong signature or checksum, the same file must not be offered again.
   readonly manualDownloadUrl: string | null;
 }
 
@@ -89,9 +93,9 @@ export interface UpdateDialogs {
   readonly confirmManualDownload?: (info: UpdateInfo) => boolean | Promise<boolean>;
   // After a user-initiated check finds nothing.
   readonly upToDate?: (context: UpToDateContext) => void | Promise<void>;
-  // When the user asks for a check while one is running or an update is downloading.
+  // When the user asks for a check while one is running, an update waits for a decision or is downloading.
   readonly busy?: (context: BusyContext) => void | Promise<void>;
-  // After a failed download or a failed user-initiated check.
+  // After a failed download, a failed installation or a failed user-initiated check.
   readonly error?: (context: UpdateErrorContext) => void | Promise<void>;
 }
 
@@ -102,8 +106,10 @@ export interface UpdateInfo {
   readonly changelog: string;
   readonly critical: boolean;
   readonly source: UpdateSource;
-  // False when the release has no electron-builder feed and has to be installed by hand.
+  // False when the release has no usable electron-builder feed or electron-updater cannot update this installation:
+  // it has to be installed by hand.
   readonly downloadable: boolean;
+  // Always https (or http://localhost with allowDevChecks); null when the release has no such link.
   readonly manualDownloadUrl: string | null;
 }
 
@@ -114,18 +120,25 @@ export interface DownloadProgress {
   readonly bytesPerSecond: number;
 }
 
-export type UpdateErrorPhase = 'check' | 'download';
+// 'install': the update was downloaded, but Squirrel.Mac or the installer refused it.
+export type UpdateErrorPhase = 'check' | 'download' | 'install';
 
 export interface CheckContext {
   // True when the user asked for the check (menu item, button), false for startup and focus checks.
   readonly manual: boolean;
 }
 
+export interface NotAvailableContext extends CheckContext {
+  // Set when a newer version exists but its minimumSystemVersion is above this OS.
+  readonly unsupportedVersion?: string;
+}
+
 export interface FaynoSyncUpdaterEvents {
   checking: [CheckContext];
   'update-available': [UpdateInfo];
-  'update-not-available': [CheckContext];
+  'update-not-available': [NotAvailableContext];
   'download-progress': [DownloadProgress];
+  // Repeated by every checkForUpdates() call until the update is installed.
   'update-downloaded': [{ readonly version: string }];
   // Not named 'error' on purpose: an unhandled EventEmitter 'error' would crash the main process.
   'update-error': [{ readonly error: Error; readonly phase: UpdateErrorPhase; readonly manual: boolean }];

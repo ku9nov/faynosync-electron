@@ -29,7 +29,7 @@ app.whenReady().then(() => {
 });
 ```
 
-That is all for the default native UI: a check on startup, a check when the main window gains focus (at most every 30 minutes), a confirmation dialog, a progress window and a restart prompt. Critical releases download without asking, with a red progress window and a warning restart prompt. Releases without an electron-builder feed open the installer download in the browser, and so does a failed download when the release has an installer. Any of these dialogs can be replaced, see [Custom dialogs](#custom-dialogs).
+That is all for the default native UI: a check on startup, a check when the main window gains focus (at most every 30 minutes), a confirmation dialog, a progress window and a restart prompt. Critical releases download without asking, with a red progress window and a warning restart prompt. Releases without an electron-builder feed open the installer download in the browser, and so does a download that failed because of the network. Only `https` links from the server are used. Any of these dialogs can be replaced, see [Custom dialogs](#custom-dialogs).
 
 ## Menu
 
@@ -55,10 +55,10 @@ For a menu you build yourself, `updater.menuItems()` returns just the update ite
 | --- | --- | --- |
 | `baseURL` | required | faynoSync API URL. |
 | `edgeURL` | | CDN edge URL, tried before the API. |
-| `downloadToken` | | Download token of a private app in `strict` mode. Sent as `X-Download-Token` with the check and every electron-updater request. |
+| `downloadToken` | | Download token of a private app in `strict` mode. Sent as `X-Download-Token` with the check and with electron-updater requests to the feed's origin; a redirect to another host does not get it. |
 | `owner`, `appName` | required | App owner and name in faynoSync. |
 | `version` | `app.getVersion()` | Version reported to faynoSync. |
-| `channels` | `{ stable: 'stable' }` | Channel names. Setting `beta` adds a "Receive Beta Updates" checkbox to the menu; the choice is stored in `userData`. |
+| `channels` | `{ stable: 'stable' }` | Channel names. Setting `beta` adds a "Receive Beta Updates" checkbox to the menu; the choice is stored in `userData`. Switching drops the update of the previous channel and checks again; on macOS an update already handed to Squirrel.Mac still installs. |
 | `archOverrides` | | Arch to report per platform, e.g. `{ darwin: 'universal' }` for universal macOS builds. |
 | `ui` | `'native'` | `'none'` shows nothing and only emits events. |
 | `autoDownload` | `false` | Download without asking. |
@@ -82,11 +82,11 @@ With the default `ui: 'native'`, `dialogs` replaces only the dialogs you pass; t
 | Hook | Called when | Return |
 | --- | --- | --- |
 | `confirmDownload(info)` | An update is available and is not downloaded automatically. | `true` downloads it. |
-| `confirmInstall({ version, critical })` | The update is downloaded, or a manual check finds it downloaded. | `true` restarts now; otherwise it installs on quit. |
-| `confirmManualDownload(info)` | The release has no electron-builder feed. | `true` opens `info.manualDownloadUrl`. |
-| `upToDate({ version })` | A user-initiated check finds nothing. | |
-| `busy({ phase })` | The user asks for a check while one is running (`'check'`) or an update is downloading (`'download'`). | |
-| `error({ error, phase, manualDownloadUrl })` | A download fails, or a user-initiated check fails. `manualDownloadUrl` is the installer to offer after a failed download, if the release has one. | |
+| `confirmInstall({ version, critical })` | The update is downloaded, and again on every `checkForUpdates()` call until it is installed. | `true` restarts now; otherwise it installs on quit. |
+| `confirmManualDownload(info)` | The release has no electron-builder feed, or electron-updater cannot update this installation (on Linux, an app installed without a package). | `true` opens `info.manualDownloadUrl`. |
+| `upToDate({ version, unsupportedVersion })` | A user-initiated check finds nothing to install. `unsupportedVersion` is set when a newer version needs a newer OS. | |
+| `busy({ phase })` | The user asks for a check while one is running or an update waits for a decision (`'check'`), or an update is downloading (`'download'`). | |
+| `error({ error, phase, manualDownloadUrl })` | A download, an installation or a user-initiated check fails. `manualDownloadUrl` is the installer to offer, set only when a download failed because of the network. | |
 
 Hooks may return a value or a promise. A hook that throws or rejects counts as "Later".
 
@@ -122,12 +122,12 @@ const updater = initFaynoSync({ ...options, ui: 'none', checkOnStartup: false })
 
 updater.on('update-available', (info) => {
   // info: { currentVersion, version, changelog, critical, source, downloadable, manualDownloadUrl }
-  // downloadable === false: the release has no feed, offer info.manualDownloadUrl instead.
+  // downloadable === false: electron-updater cannot install it, offer info.manualDownloadUrl instead (may be null).
 });
-updater.on('update-not-available', ({ manual }) => {});
+updater.on('update-not-available', ({ manual, unsupportedVersion }) => {});
 updater.on('download-progress', ({ percent, transferred, total, bytesPerSecond }) => {});
 updater.on('update-downloaded', ({ version }) => {});
-updater.on('update-error', ({ error, phase, manual }) => {}); // phase: 'check' | 'download'
+updater.on('update-error', ({ error, phase, manual }) => {}); // phase: 'check' | 'download' | 'install'
 
 // Actions for your buttons:
 updater.checkForUpdates(true); // true = user-initiated
@@ -138,12 +138,15 @@ updater.quitAndInstall();
 
 With `checkOnStartup: false`, run the first check once your renderer listens, e.g. on `did-finish-load`.
 
-An update the user has not decided on blocks background checks; a manual check re-emits `update-available`. A downloaded update is also installed when the app quits.
+An update the user has not decided on blocks background checks; a manual check re-emits `update-available`. A manual check during a check or a download emits nothing, so show the state from the events you already have. A downloaded update is also installed when the app quits; until then every check, background ones included, emits `update-downloaded` again.
+
+After an `install` error on macOS the update is gone and the next check starts over. On Windows and Linux it stays downloaded, and `quitAndInstall()` can be called again.
 
 ## Testing in development
 
 By default nothing is checked while the app is not packaged (`electron .`). Set `allowDevChecks: !app.isPackaged` to try the flow against a real faynoSync server:
 
+- `http://localhost` links from the server are accepted too.
 - The check, the dialogs and the events work. faynoSync compares against `version`, which defaults to `version` in your `package.json`.
 - Downloading also needs `dev-app-update.yml` next to your `package.json`, because electron-updater reads its cache directory from it:
 

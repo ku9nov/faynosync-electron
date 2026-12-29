@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.1
+
+### Added
+
+- `install` phase in `update-error` and in the `error` dialog hook: Squirrel.Mac or the installer refused a downloaded update.
+- `unsupportedVersion` in `update-not-available` and in the `upToDate` hook: a newer version exists, but its `minimumSystemVersion` is above this OS. The native dialog says so instead of "You're up to date!".
+- Log lines for the kind of the check, the package URLs, the feed and the reason of a skipped focus check.
+
+### Changed
+
+- Only `https` links from the server are used for the feed and for manual downloads. `http` on localhost works with `allowDevChecks`.
+- `manualDownloadUrl` is passed to the `error` hook only when the download failed because of the network.
+- Native error dialogs show the first line of the error. The full text is in the log.
+
+### Fixed
+
+- After a failed checksum or signature check the native UI no longer offers to download the same installer manually.
+- An error after `update-downloaded` no longer drops the update silently: on macOS it is reported, on Windows and Linux the update stays installable.
+- The updater no longer gets stuck in a download when the yml has no files or checksums, or in a check when the yml link is empty or invalid.
+- A repeated `quitAndInstall()` on Windows and Linux no longer runs the installer twice.
+- Switching the beta channel drops the update of the previous channel in every state, cancels its download and does not install it on quit.
+- A destroyed main window, or an exception in an event listener or in `onBeforeQuitAndInstall`, no longer breaks the update.
+- A manual check while the download dialog is open shows the busy message; on macOS it brings the window with that dialog to the front.
+- Late events and answers in outdated dialogs no longer change the state of a newer check or download.
+- Manual download on Linux offers the installed package format (deb, rpm, pacman or AppImage) and skips empty links.
+- A Linux app installed without a package gets a manual download offer instead of no answer.
+- `X-Download-Token` is no longer sent to another host after a redirect.
+
 ## 0.5.0
 
 ### Added

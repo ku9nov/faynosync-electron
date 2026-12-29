@@ -16,6 +16,7 @@ export type {
   FaynoSyncUpdaterOptions,
   InstallPromptContext,
   Logger,
+  NotAvailableContext,
   ReportEventOptions,
   UpdateChannels,
   UpdateDialogs,

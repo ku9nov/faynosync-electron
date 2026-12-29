@@ -23,8 +23,17 @@ jest.mock('electron-updater', () => {
     checkForUpdates: jest.fn(() => Promise.resolve({})),
     downloadUpdate: jest.fn(() => Promise.resolve([])),
     quitAndInstall: jest.fn(),
+    currentVersion: { compare: jest.fn(() => -1) },
+    isUpdateSupported: jest.fn(() => Promise.resolve(true)),
+    netSession: { webRequest: { onBeforeSendHeaders: jest.fn() } },
   });
-  return { autoUpdater: updater };
+  class CancellationToken extends Emitter {
+    cancelled = false;
+    cancel() {
+      this.cancelled = true;
+    }
+  }
+  return { autoUpdater: updater, CancellationToken };
 });
 jest.mock('electron-progressbar', () =>
   jest.fn().mockImplementation(() => ({
@@ -100,9 +109,35 @@ const setup = (extra: Partial<FaynoSyncUpdaterOptions> = {}, res: UpdateResponse
   return { updater, events, check };
 };
 
+const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+const usePlatform = (platform: NodeJS.Platform) => Object.defineProperty(process, 'platform', { value: platform });
+
+const reachDownloading = async (updater: FaynoSyncUpdater, version = '1.1.0') => {
+  await updater.checkForUpdates();
+  updaterMock.emit('update-available', { version });
+  await flush();
+};
+
+const reachDownloaded = async (updater: FaynoSyncUpdater, version = '1.1.0') => {
+  await reachDownloading(updater, version);
+  updaterMock.emit('update-downloaded', { version });
+  await flush();
+};
+
+const named = (events: [string, unknown][], name: string) => events.filter(([event]) => event === name).map(([, payload]) => payload);
+
+const answerDialogs = (button: number) =>
+  jest.mocked(dialog.showMessageBox).mockResolvedValue({ response: button, checkboxChecked: false });
+
+const testLogger = () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() });
+
 beforeEach(() => {
   jest.clearAllMocks();
   updaterMock.removeAllListeners();
+});
+
+afterEach(() => {
+  Object.defineProperty(process, 'platform', originalPlatform);
 });
 
 describe('FaynoSyncUpdater basics', () => {
@@ -564,5 +599,548 @@ describe('dialogs hooks', () => {
     updaterMock.emit('update-available', { version: '1.1.0' });
     await flush();
     expect(confirmDownload).not.toHaveBeenCalled();
+  });
+});
+
+describe('manual download after a failed download', () => {
+  const failed = async (error: Error) => {
+    answerDialogs(0);
+    const { updater } = setup({ autoDownload: true }, feedOnlyResponse('https://example.com/download'));
+    await reachDownloading(updater);
+    updaterMock.emit('error', error);
+    await flush();
+  };
+
+  it.each([
+    ['checksum mismatch', Object.assign(new Error('sha512 checksum mismatch'), { code: 'ERR_CHECKSUM_MISMATCH' })],
+    ['wrong signature', Object.assign(new Error('not signed by the application owner'), { code: 'ERR_UPDATER_INVALID_SIGNATURE' })],
+    ['signature check that did not run', new Error('Cannot execute Get-AuthenticodeSignature: Error: spawn EPERM')],
+    ['certificate error', new Error('net::ERR_CERT_AUTHORITY_INVALID')],
+  ])('is not offered after a %s', async (_name, error) => {
+    await failed(error);
+    expect(dialog.showErrorBox).toHaveBeenCalledTimes(1);
+    expect(shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['network error', new Error('net::ERR_CONNECTION_RESET')],
+    ['HTTP error', Object.assign(new Error('Cannot download "https://cdn.example.com/app.zip", status 404: Not Found'), { code: 'HTTP_ERROR_404' })],
+  ])('is offered after a %s', async (_name, error) => {
+    await failed(error);
+    expect(shell.openExternal).toHaveBeenCalledWith('https://example.com/download');
+  });
+
+  it('is not passed to the error hook after a failed signature check', async () => {
+    const error = jest.fn();
+    const { updater } = setup({ autoDownload: true, dialogs: { error } }, feedOnlyResponse('https://example.com/download'));
+    await reachDownloading(updater);
+    updaterMock.emit('error', Object.assign(new Error('bad'), { code: 'ERR_UPDATER_INVALID_SIGNATURE' }));
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ phase: 'download', manualDownloadUrl: null }));
+  });
+});
+
+describe('links from the server', () => {
+  it.each(['file:///C:/Windows/System32/calc.exe', 'smb://host/share/app.exe', 'http://example.com/app.exe'])(
+    'never opens %s',
+    async (url) => {
+      answerDialogs(0);
+      const { updater, events } = setup({}, response({ packageUrls: [], updateUrl: url }));
+      await updater.checkForUpdates(true);
+      expect(shell.openExternal).not.toHaveBeenCalled();
+      expect(named(events, 'update-available')).toEqual([expect.objectContaining({ manualDownloadUrl: null })]);
+      expect(messageBoxCalls()).toEqual([expect.objectContaining({ type: 'error', message: 'Unable to check for updates.' })]);
+    }
+  );
+
+  it('does not use an http feed', async () => {
+    const packageUrls = [{ package: 'yml', url: 'http://cdn.example.com/app/latest.yml' }];
+    const { updater, events } = setup({ ui: 'none' }, response({ packageUrls }));
+    await updater.checkForUpdates();
+    expect(updaterMock.setFeedURL).not.toHaveBeenCalled();
+    expect(named(events, 'update-available')).toEqual([expect.objectContaining({ downloadable: false })]);
+  });
+
+  it('uses an http feed on localhost only with allowDevChecks', async () => {
+    const local = response({ packageUrls: [{ package: 'yml', url: 'http://localhost:9000/app/latest.yml' }] });
+    await setup({ ui: 'none' }, local).updater.checkForUpdates();
+    expect(updaterMock.setFeedURL).not.toHaveBeenCalled();
+    await setup({ ui: 'none', allowDevChecks: true }, local).updater.checkForUpdates();
+    expect(updaterMock.setFeedURL).toHaveBeenCalledWith(expect.objectContaining({ url: 'http://localhost:9000/app/' }));
+  });
+
+  it.each(['', 'not a url'])("does not get stuck on the yml link '%s'", async (url) => {
+    const { updater, events, check } = setup({ ui: 'none' }, response({ packageUrls: [{ package: 'yml', url }] }));
+    await updater.checkForUpdates();
+    expect(named(events, 'update-available')).toEqual([expect.objectContaining({ downloadable: false })]);
+    await updater.checkForUpdates();
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('errors after update-downloaded', () => {
+  const squirrelError = (message = 'Cannot update while running on a read-only volume') =>
+    Object.assign(new Error(message), { code: 8, domain: 'SQRLUpdaterErrorDomain' });
+
+  it('reports a Squirrel.Mac error once and starts clean', async () => {
+    usePlatform('darwin');
+    answerDialogs(1);
+    const { updater, events, check } = setup({ autoDownload: true });
+    await reachDownloaded(updater);
+    const error = squirrelError();
+    updaterMock.emit('error', error);
+    updaterMock.emit('error', error);
+    await flush();
+
+    expect(named(events, 'update-error')).toEqual([{ error, phase: 'install', manual: false }]);
+    expect(messageBoxCalls().filter(({ type }) => type === 'error')).toEqual([
+      expect.objectContaining({ message: 'The update could not be installed.' }),
+    ]);
+    await updater.checkForUpdates();
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not hand an update to Squirrel.Mac after its setup has failed', async () => {
+    usePlatform('darwin');
+    const flags = updaterMock as unknown as { autoInstallOnAppQuit: boolean };
+    const { updater, events } = setup({ ui: 'none', autoDownload: true });
+    await reachDownloading(updater);
+    // MacUpdater.updateDownloaded: setFeedURL reports the error, then the update is announced and the flag is read.
+    updaterMock.emit('error', new Error('Could not get code signature for running application'));
+    updaterMock.emit('update-downloaded', { version: '1.1.0' });
+    expect(flags.autoInstallOnAppQuit).toBe(false);
+    expect(named(events, 'update-downloaded')).toEqual([]);
+
+    await reachDownloaded(updater);
+    expect(flags.autoInstallOnAppQuit).toBe(true);
+    expect(named(events, 'update-downloaded')).toEqual([{ version: '1.1.0' }]);
+  });
+
+  it('keeps the update when Squirrel.Mac is busy', async () => {
+    usePlatform('darwin');
+    const { updater, events } = setup({ ui: 'none', autoDownload: true });
+    await reachDownloaded(updater);
+    updaterMock.emit('error', new Error('The command is disabled and cannot be executed'));
+    expect(named(events, 'update-error')).toEqual([]);
+    updater.quitAndInstall();
+    await flush();
+    expect(updaterMock.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a cancelled Linux install and lets the user retry', async () => {
+    usePlatform('linux');
+    const { updater, events } = setup({ ui: 'none', autoDownload: true });
+    await reachDownloaded(updater);
+    updater.quitAndInstall();
+    await flush();
+    updaterMock.emit('error', new Error('Command pkexec exited with code 126'));
+    expect(named(events, 'update-error')).toEqual([expect.objectContaining({ phase: 'install' })]);
+
+    updater.quitAndInstall();
+    await flush();
+    expect(updaterMock.quitAndInstall).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['win32', 'linux'] as const)('keeps the update on %s when nothing is being installed', async (platform) => {
+    usePlatform(platform);
+    answerDialogs(1);
+    const { updater, events } = setup({ autoDownload: true });
+    await reachDownloaded(updater);
+    updaterMock.emit('error', new Error("ENOENT: no such file or directory, copyfile 'current.blockmap'"));
+    await flush();
+
+    expect(named(events, 'update-error')).toEqual([]);
+    expect(messageBoxCalls()).toHaveLength(1);
+    updater.quitAndInstall();
+    await flush();
+    expect(updaterMock.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('downloadUpdate that throws', () => {
+  it('reports the error and closes the progress window', async () => {
+    const { updater, events, check } = setup({ autoDownload: true });
+    updaterMock.downloadUpdate.mockImplementationOnce(() => {
+      throw new Error('No files provided');
+    });
+    await reachDownloading(updater);
+
+    expect(named(events, 'update-error')).toEqual([expect.objectContaining({ phase: 'download' })]);
+    expect(jest.mocked(ProgressBar).mock.results[0].value.close).toHaveBeenCalledTimes(1);
+    await updater.checkForUpdates();
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('repeated quitAndInstall', () => {
+  it.each([
+    ['win32', 1],
+    ['linux', 1],
+    ['darwin', 2],
+  ] as const)('on %s reaches electron-updater %i time(s)', async (platform, times) => {
+    usePlatform(platform);
+    const onBefore = jest.fn();
+    const { updater } = setup({ ui: 'none', autoDownload: true, onBeforeQuitAndInstall: onBefore });
+    await reachDownloaded(updater);
+    updater.quitAndInstall();
+    updater.quitAndInstall();
+    await flush();
+    expect(onBefore).toHaveBeenCalledTimes(times);
+    expect(updaterMock.quitAndInstall).toHaveBeenCalledTimes(times);
+  });
+});
+
+describe('setBetaChannel', () => {
+  const beta = { channels: { stable: 'stable', beta: 'nightly' } };
+  const flags = updaterMock as unknown as { autoInstallOnAppQuit: boolean };
+  const channels = (check: jest.SpyInstance) => check.mock.calls.map(([params]) => params.channel);
+
+  it('does not install the dropped update on quit', async () => {
+    const { updater, check } = setup({ ...beta, ui: 'none', autoDownload: true });
+    await reachDownloaded(updater);
+    expect(flags.autoInstallOnAppQuit).toBe(true);
+
+    updater.setBetaChannel(true);
+    await flush();
+    expect(flags.autoInstallOnAppQuit).toBe(false);
+    expect(channels(check)).toEqual(['stable', 'nightly']);
+
+    updaterMock.emit('update-available', { version: '1.2.0-beta' });
+    await flush();
+    updaterMock.emit('update-downloaded', { version: '1.2.0-beta' });
+    expect(flags.autoInstallOnAppQuit).toBe(true);
+  });
+
+  it('drops the answer of a check that is still running', async () => {
+    const { updater, events, check } = setup({ ...beta, ui: 'none' });
+    let answer: (value: UpdateResponse) => void = () => undefined;
+    check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const first = updater.checkForUpdates(true);
+    updater.setBetaChannel(true);
+    answer(response({ updateAvailable: false }));
+    await first;
+    await flush();
+
+    expect(channels(check)).toEqual(['stable', 'nightly']);
+    expect(named(events, 'checking')).toEqual([{ manual: true }, { manual: true }]);
+    expect(named(events, 'update-not-available')).toEqual([]);
+  });
+
+  it('drops the failure of a check that is still running', async () => {
+    const { updater, events, check } = setup({ ...beta, ui: 'none' });
+    let fail: (reason: Error) => void = () => undefined;
+    check.mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)));
+    const first = updater.checkForUpdates();
+    updater.setBetaChannel(true);
+    fail(new Error('offline'));
+    await first;
+    await flush();
+    expect(named(events, 'update-error')).toEqual([]);
+  });
+
+  it('waits for the running electron-updater check and ignores its result', async () => {
+    const { updater, events } = setup({ ...beta, ui: 'none' });
+    let finish: (value: unknown) => void = () => undefined;
+    updaterMock.checkForUpdates.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    await updater.checkForUpdates();
+    updater.setBetaChannel(true);
+    await flush();
+    expect(updaterMock.setFeedURL).toHaveBeenCalledTimes(1);
+
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    updaterMock.emit('update-not-available', { version: '1.0.0' });
+    updaterMock.emit('error', new Error('net::ERR_CONNECTION_RESET'));
+    finish({});
+    await flush();
+    expect(events.filter(([name]) => name !== 'checking')).toEqual([]);
+    expect(updaterMock.setFeedURL).toHaveBeenCalledTimes(2);
+
+    updaterMock.emit('update-available', { version: '1.2.0-beta' });
+    expect(named(events, 'update-available')).toEqual([expect.objectContaining({ version: '1.2.0-beta' })]);
+  });
+
+  it('ignores a Squirrel.Mac error of the dropped update', async () => {
+    usePlatform('darwin');
+    const { updater, events } = setup({ ...beta, ui: 'none', autoDownload: true });
+    await reachDownloaded(updater);
+    updater.setBetaChannel(true);
+    await flush();
+    updaterMock.emit('error', Object.assign(new Error('disk full'), { domain: 'NSPOSIXErrorDomain' }));
+    updaterMock.emit('update-available', { version: '1.2.0-beta' });
+    expect(named(events, 'update-error')).toEqual([]);
+    expect(named(events, 'update-available')).toHaveLength(2);
+  });
+
+  it('ignores the open download dialog of the previous channel', async () => {
+    const { updater, check } = setup(beta);
+    let click: (value: Electron.MessageBoxReturnValue) => void = () => undefined;
+    jest.mocked(dialog.showMessageBox).mockReturnValueOnce(new Promise((resolve) => (click = resolve)));
+    await updater.checkForUpdates();
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    updater.setBetaChannel(true);
+    click({ response: 0, checkboxChecked: false });
+    await flush();
+
+    expect(channels(check)).toEqual(['stable', 'nightly']);
+    expect(updaterMock.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it('cancels a running download and starts the next one after it', async () => {
+    const { updater, check } = setup({ ...beta, ui: 'none', autoDownload: true });
+    let stop: (reason: Error) => void = () => undefined;
+    updaterMock.downloadUpdate.mockReturnValueOnce(new Promise((_resolve, reject) => (stop = reject)));
+    await reachDownloading(updater);
+    updater.setBetaChannel(true);
+    await flush();
+    expect(channels(check)).toEqual(['stable', 'nightly']);
+    expect(updaterMock.downloadUpdate.mock.calls[0][0].cancelled).toBe(true);
+
+    updaterMock.emit('update-available', { version: '1.2.0-beta' });
+    await flush();
+    expect(updaterMock.downloadUpdate).toHaveBeenCalledTimes(1);
+    stop(new Error('cancelled'));
+    await flush();
+    expect(updaterMock.downloadUpdate).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('destroyed window', () => {
+  const throwing = () => {
+    throw new TypeError('Object has been destroyed');
+  };
+  const getWindow = () =>
+    ({ isDestroyed: () => true, isVisible: throwing, setProgressBar: throwing }) as unknown as Electron.BrowserWindow;
+
+  it('does not break a download', async () => {
+    answerDialogs(1);
+    const { updater, events } = setup({ autoDownload: true, getWindow });
+    await reachDownloading(updater);
+    updaterMock.emit('download-progress', { percent: 50, transferred: 5, total: 10, bytesPerSecond: 1 });
+    updaterMock.emit('update-downloaded', { version: '1.1.0' });
+    await flush();
+
+    expect(named(events, 'update-downloaded')).toEqual([{ version: '1.1.0' }]);
+    expect(messageBoxCalls()).toEqual([expect.objectContaining({ buttons: ['Restart Now', 'Later'] })]);
+  });
+});
+
+describe('exceptions in the app code', () => {
+  const boom = () => {
+    throw new Error('boom');
+  };
+
+  it("continues the check after a failing 'checking' listener", async () => {
+    const { updater, check } = setup({ ui: 'none' });
+    updater.on('checking', boom);
+    await updater.checkForUpdates();
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks about the download after a failing 'update-available' listener", async () => {
+    answerDialogs(0);
+    const { updater } = setup();
+    updater.on('update-available', boom);
+    // electron-updater does not await the handler, so its rejection has to be observed here.
+    const [handler] = updaterMock.listeners('update-available');
+    await updater.checkForUpdates();
+    await expect(handler({ version: '1.1.0' })).resolves.toBeUndefined();
+    expect(updaterMock.downloadUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not throw into electron-updater from an 'update-downloaded' listener", async () => {
+    const logger = testLogger();
+    const { updater } = setup({ ui: 'none', autoDownload: true, logger });
+    updater.on('update-downloaded', boom);
+    await reachDownloading(updater);
+    expect(() => updaterMock.emit('update-downloaded', { version: '1.1.0' })).not.toThrow();
+    expect(logger.error).toHaveBeenCalledWith("[faynoSync] 'update-downloaded' listener failed:", new Error('boom'));
+  });
+
+  it('restarts after a failing onBeforeQuitAndInstall', async () => {
+    const { updater } = setup({ ui: 'none', autoDownload: true, onBeforeQuitAndInstall: boom });
+    await reachDownloaded(updater);
+    updater.quitAndInstall();
+    await flush();
+    expect(updaterMock.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('events that do not match the state', () => {
+  it('shows the busy message for a manual check while the download dialog is open', async () => {
+    const busy = jest.fn();
+    const { updater } = setup({ dialogs: { confirmDownload: () => new Promise(() => undefined), busy } });
+    await reachDownloading(updater);
+    await updater.checkForUpdates(true);
+    expect(busy).toHaveBeenCalledWith({ phase: 'check' });
+  });
+
+  it.each([
+    ['darwin', 1, 1],
+    ['win32', 2, 0],
+  ] as const)('on %s a manual check with the download dialog open shows %i dialog(s)', async (platform, dialogs, shown) => {
+    usePlatform(platform);
+    const show = jest.fn();
+    const win = { isDestroyed: () => false, isVisible: () => true, setProgressBar: jest.fn(), show } as unknown as Electron.BrowserWindow;
+    jest.mocked(dialog.showMessageBox).mockReturnValueOnce(new Promise(() => undefined));
+    const { updater } = setup({ getWindow: () => win });
+    await reachDownloading(updater);
+    await updater.checkForUpdates(true);
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(dialogs);
+    expect(show).toHaveBeenCalledTimes(shown);
+  });
+
+  it('attaches the busy message to the window during a download', async () => {
+    usePlatform('darwin');
+    const win = { isDestroyed: () => false, isVisible: () => true, setProgressBar: jest.fn() } as unknown as Electron.BrowserWindow;
+    const { updater } = setup({ autoDownload: true, getWindow: () => win });
+    await reachDownloading(updater);
+    await updater.checkForUpdates(true);
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(win, expect.objectContaining({ message: expect.stringContaining('already in progress') }));
+  });
+
+  it("does not ask about a download the 'update-available' listener has started", async () => {
+    const { updater } = setup();
+    updater.on('update-available', () => updater.downloadUpdate());
+    await reachDownloading(updater);
+    expect(updaterMock.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+  });
+
+  it("ignores 'Later' in the dialog after the download was started elsewhere", async () => {
+    let answer: (value: boolean) => void = () => undefined;
+    const confirmDownload = () => new Promise<boolean>((resolve) => (answer = resolve));
+    const { updater, check } = setup({ dialogs: { confirmDownload } });
+    await reachDownloading(updater);
+    updater.downloadUpdate();
+    answer(false);
+    await flush();
+    await updater.checkForUpdates();
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores check results while downloading', async () => {
+    const { updater, events, check } = setup({ ui: 'none', autoDownload: true });
+    await reachDownloading(updater);
+    updaterMock.emit('update-available', { version: '1.1.0' });
+    updaterMock.emit('update-not-available', { version: '1.1.0' });
+    await flush();
+    expect(named(events, 'update-available')).toHaveLength(1);
+    expect(named(events, 'update-not-available')).toEqual([]);
+    await updater.checkForUpdates();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(updaterMock.downloadUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores download events and errors when idle', () => {
+    const { updater, events } = setup({ ui: 'none' });
+    updaterMock.emit('download-progress', { percent: 50, transferred: 5, total: 10, bytesPerSecond: 1 });
+    updaterMock.emit('update-downloaded', { version: '1.1.0' });
+    updaterMock.emit('error', new Error('late'));
+    updater.quitAndInstall();
+    expect(events).toEqual([]);
+  });
+});
+
+describe('download token on redirects', () => {
+  it('is sent only to the origin of the feed', async () => {
+    const whenReady = jest.spyOn(app, 'whenReady').mockResolvedValue(undefined);
+    const { updater } = setup({ ui: 'none', checkOnStartup: false, downloadToken: 'fnd_test' });
+    await flush();
+    await updater.checkForUpdates();
+    whenReady.mockRestore();
+    delete (updaterMock as unknown as Record<string, unknown>).requestHeaders;
+
+    const { onBeforeSendHeaders } = (updaterMock.netSession as unknown as { webRequest: Record<string, jest.Mock> }).webRequest;
+    expect(onBeforeSendHeaders).toHaveBeenCalledTimes(1);
+    const [listener] = onBeforeSendHeaders.mock.calls[0];
+    const sent = (url: string) => {
+      const callback = jest.fn();
+      listener({ url, requestHeaders: { 'x-download-token': 'fnd_test', Range: 'bytes=0-1' } }, callback);
+      return callback.mock.calls[0][0].requestHeaders;
+    };
+    expect(sent(`${base}/app.zip`)).toEqual({ 'x-download-token': 'fnd_test', Range: 'bytes=0-1' });
+    expect(sent('https://bucket.s3.example.com/app.zip?X-Amz-Signature=1')).toEqual({ Range: 'bytes=0-1' });
+  });
+});
+
+describe('updates electron-updater cannot install', () => {
+  it('offers a manual download when electron-updater is inactive', async () => {
+    answerDialogs(0);
+    updaterMock.checkForUpdates.mockResolvedValueOnce(null);
+    const { updater, events } = setup({}, feedOnlyResponse('https://example.com/download'));
+    await updater.checkForUpdates();
+    await flush();
+    expect(named(events, 'update-available')).toEqual([expect.objectContaining({ downloadable: false })]);
+    expect(shell.openExternal).toHaveBeenCalledWith('https://example.com/download');
+  });
+
+  it('says that the new version needs a newer OS', async () => {
+    updaterMock.isUpdateSupported.mockResolvedValueOnce(false);
+    const { updater, events } = setup();
+    await updater.checkForUpdates(true);
+    updaterMock.emit('update-not-available', { version: '1.1.0', minimumSystemVersion: '22.0.0' });
+    await flush();
+    expect(named(events, 'update-not-available')).toEqual([{ manual: true, unsupportedVersion: '1.1.0' }]);
+    expect(messageBoxCalls()).toEqual([expect.objectContaining({ message: 'Test 1.1.0 needs a newer operating system.' })]);
+  });
+
+  it('still says "up to date" when the OS is supported', async () => {
+    const { updater, events } = setup();
+    await updater.checkForUpdates(true);
+    updaterMock.emit('update-not-available', { version: '1.0.0', minimumSystemVersion: '22.0.0' });
+    await flush();
+    expect(named(events, 'update-not-available')).toEqual([{ manual: true }]);
+    expect(messageBoxCalls()).toEqual([expect.objectContaining({ message: "You're up to date!" })]);
+  });
+});
+
+describe('error text', () => {
+  const error = () => new Error('Cannot download "https://cdn.example.com/a.zip", status 500\nHeaders: {"set-cookie":"id=1"}\n    at stack');
+
+  it('keeps headers and stack traces out of the dialogs and in the log', async () => {
+    answerDialogs(1);
+    const logger = testLogger();
+    const withLink = setup({ autoDownload: true, logger }, feedOnlyResponse('https://example.com/download'));
+    await reachDownloading(withLink.updater);
+    const failure = error();
+    updaterMock.emit('error', failure);
+    updaterMock.removeAllListeners();
+
+    const withoutLink = setup({ autoDownload: true }, feedOnlyResponse(''));
+    await reachDownloading(withoutLink.updater);
+    updaterMock.emit('error', error());
+
+    await setup({}, error()).updater.checkForUpdates(true);
+    await flush();
+
+    const texts = [...messageBoxCalls().map(({ detail }) => detail), jest.mocked(dialog.showErrorBox).mock.calls[0][1]];
+    expect(texts).toHaveLength(3);
+    for (const text of texts) {
+      expect(text).toContain('status 500');
+      expect(text).not.toContain('set-cookie');
+    }
+    expect(logger.error).toHaveBeenCalledWith('[faynoSync] download failed:', failure);
+  });
+});
+
+describe('logs', () => {
+  it('has the kind of the check, the package URLs and the feed', async () => {
+    const logger = testLogger();
+    const { updater } = setup({ ui: 'none', logger });
+    await updater.checkForUpdates(true);
+    expect(logger.info).toHaveBeenCalledWith('[faynoSync] check for updates', { interactive: true });
+    expect(logger.info).toHaveBeenCalledWith('[faynoSync] package URLs', response().packageUrls);
+    expect(logger.info).toHaveBeenCalledWith('[faynoSync] feed', `${base}/`);
+  });
+
+  it('has the reason of a skipped focus check', async () => {
+    const logger = testLogger();
+    const { updater } = setup({ ui: 'none', autoDownload: true, logger });
+    const calls = (app.on as unknown as jest.Mock).mock.calls as [string, () => void][];
+    const onFocus = calls.find(([name]) => name === 'browser-window-focus')![1];
+    onFocus();
+    expect(logger.info).toHaveBeenLastCalledWith(expect.stringContaining('too recent'), expect.any(Number));
+    await reachDownloaded(updater);
+    onFocus();
+    expect(logger.info).toHaveBeenLastCalledWith(expect.stringContaining('an update is downloaded'), '1.1.0');
   });
 });
