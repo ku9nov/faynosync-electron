@@ -792,6 +792,15 @@ describe('repeated quitAndInstall', () => {
   });
 });
 
+it('installs silently and relaunches the app on Windows', async () => {
+  usePlatform('win32');
+  const { updater } = setup({ ui: 'none', autoDownload: true });
+  await reachDownloaded(updater);
+  updater.quitAndInstall();
+  await flush();
+  expect(updaterMock.quitAndInstall).toHaveBeenCalledWith(true, true);
+});
+
 describe('restart requested before Squirrel.Mac is ready', () => {
   const squirrelError = () => Object.assign(new Error('did not pass validation'), { domain: 'SQRLCodeSignatureErrorDomain' });
   const restart = jest.fn();

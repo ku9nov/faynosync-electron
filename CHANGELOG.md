@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.3
+
+### Changed
+
+- On Windows "Restart Now" installs the update silently and starts the app again. The NSIS wizard of an installer with `oneClick: false` no longer opens on every update.
+
 ## 0.5.2
 
 ### Fixed

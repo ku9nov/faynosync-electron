@@ -366,7 +366,8 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
   // MacUpdater restarts the app from a Squirrel.Mac listener that it never removes: a later update would trigger it too.
   private restart = (): void => {
     if (process.platform !== 'darwin') {
-      autoUpdater.quitAndInstall();
+      // Silent, otherwise an NSIS installer with oneClick: false shows its whole wizard on every update.
+      autoUpdater.quitAndInstall(true, true);
       return;
     }
     const before = nativeUpdater.listeners('update-downloaded');
