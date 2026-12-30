@@ -2,6 +2,8 @@ import { EventEmitter } from 'node:events';
 import { Client, type ReportResponse, type UpdateResponse } from '@faynosync/sdk-js';
 
 jest.mock('electron', () => ({
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  autoUpdater: new (require('node:events').EventEmitter)(),
   app: {
     isPackaged: true,
     name: 'Test',
@@ -50,7 +52,7 @@ jest.mock('../src/storage', () => ({
   writeSettings: jest.fn(),
 }));
 
-import { app, dialog, shell } from 'electron';
+import { app, autoUpdater as nativeUpdater, dialog, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import ProgressBar from 'electron-progressbar';
 import { readDeviceId, readSettings } from '../src/storage';
@@ -134,6 +136,7 @@ const testLogger = () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }
 beforeEach(() => {
   jest.clearAllMocks();
   updaterMock.removeAllListeners();
+  nativeUpdater.removeAllListeners();
 });
 
 afterEach(() => {
@@ -786,6 +789,96 @@ describe('repeated quitAndInstall', () => {
     await flush();
     expect(onBefore).toHaveBeenCalledTimes(times);
     expect(updaterMock.quitAndInstall).toHaveBeenCalledTimes(times);
+  });
+});
+
+describe('restart requested before Squirrel.Mac is ready', () => {
+  const squirrelError = () => Object.assign(new Error('did not pass validation'), { domain: 'SQRLCodeSignatureErrorDomain' });
+  const restart = jest.fn();
+  const squirrelReady = () => nativeUpdater.emit('update-downloaded');
+  const start = async (extra: Partial<FaynoSyncUpdaterOptions> = {}) => {
+    usePlatform('darwin');
+    // MacUpdater.quitAndInstall: a new listener per call, never removed.
+    updaterMock.quitAndInstall.mockImplementation(() => nativeUpdater.on('update-downloaded', () => restart()));
+    const result = setup({ ui: 'none', autoDownload: true, channels: { stable: 'stable', beta: 'nightly' }, ...extra });
+    await reachDownloaded(result.updater);
+    return result;
+  };
+
+  afterEach(() => {
+    updaterMock.quitAndInstall.mockReset();
+  });
+
+  it('restarts once Squirrel.Mac has the update', async () => {
+    const { updater } = await start();
+    updater.quitAndInstall();
+    await flush();
+    expect(restart).not.toHaveBeenCalled();
+    squirrelReady();
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('does not restart for the next update after a rejected one (critical: %s)', async (critical) => {
+    const answers = [true, false];
+    const confirmInstall = jest.fn(async () => answers.shift()!);
+    const { updater, check } = await start({ ui: 'native', dialogs: { confirmInstall, error: jest.fn() } });
+    check.mockResolvedValue(response({ critical }));
+    await flush();
+    updaterMock.emit('error', squirrelError());
+    await reachDownloaded(updater, '1.2.0');
+    expect(confirmInstall).toHaveBeenCalledTimes(2);
+
+    squirrelReady();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it('forgets every repeated request', async () => {
+    const { updater } = await start();
+    updater.quitAndInstall();
+    updater.quitAndInstall();
+    await flush();
+    updaterMock.emit('error', squirrelError());
+    squirrelReady();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it('does not restart for an update dropped with the beta channel', async () => {
+    const { updater } = await start();
+    updater.quitAndInstall();
+    await flush();
+    updater.setBetaChannel(true);
+    squirrelReady();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it('does not ask electron-updater to restart when the update is dropped right after the request', async () => {
+    const { updater } = await start();
+    updater.quitAndInstall();
+    updater.setBetaChannel(true);
+    await flush();
+    expect(updaterMock.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it.each(['win32', 'linux'] as const)('does not touch the native updater on %s', async (platform) => {
+    const { updater } = await start();
+    usePlatform(platform);
+    const listeners = jest.spyOn(nativeUpdater, 'listeners');
+    updater.quitAndInstall();
+    await flush();
+    expect(updaterMock.quitAndInstall).toHaveBeenCalledTimes(1);
+    expect(listeners).not.toHaveBeenCalled();
+    listeners.mockRestore();
+  });
+
+  it('keeps the listeners of other code', async () => {
+    const other = jest.fn();
+    nativeUpdater.on('update-downloaded', other);
+    const { updater } = await start();
+    updater.quitAndInstall();
+    await flush();
+    updaterMock.emit('error', squirrelError());
+    squirrelReady();
+    expect(other).toHaveBeenCalledTimes(1);
   });
 });
 

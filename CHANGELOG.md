@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2
+
+### Fixed
+
+- On macOS the app no longer restarts by itself after "Later" when "Restart Now" was clicked for an earlier update that Squirrel.Mac rejected, or that was dropped by switching the beta channel.
+
 ## 0.5.1
 
 ### Added

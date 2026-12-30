@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import {
   app,
+  autoUpdater as nativeUpdater,
   dialog,
   shell,
   type BrowserWindow,
@@ -84,6 +85,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
   private activeDownload: Promise<void> | null = null;
   private cancellation: CancellationToken | null = null;
   private installOnQuitSuspended = false;
+  private restartListeners: (() => void)[] = [];
   private feedOrigin: string | null = null;
 
   constructor(private readonly options: FaynoSyncUpdaterOptions) {
@@ -354,7 +356,23 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     } catch (error) {
       this.logger.error('[faynoSync] onBeforeQuitAndInstall failed:', error);
     }
-    setImmediate(() => autoUpdater.quitAndInstall());
+    const round = this.round;
+    setImmediate(() => {
+      if (round === this.round) this.restart();
+      else this.logger.warn('[faynoSync] quitAndInstall ignored: the update has been dropped');
+    });
+  };
+
+  // MacUpdater restarts the app from a Squirrel.Mac listener that it never removes: a later update would trigger it too.
+  private restart = (): void => {
+    if (process.platform !== 'darwin') {
+      autoUpdater.quitAndInstall();
+      return;
+    }
+    const before = nativeUpdater.listeners('update-downloaded');
+    autoUpdater.quitAndInstall();
+    const added = nativeUpdater.listeners('update-downloaded').filter((listener) => !before.includes(listener));
+    this.restartListeners.push(...(added as (() => void)[]));
   };
 
   private startDownload = (): void => {
@@ -546,6 +564,8 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     this.round += 1;
     this.state = 'idle';
     this.installing = false;
+    this.restartListeners.forEach((listener) => nativeUpdater.removeListener('update-downloaded', listener));
+    this.restartListeners = [];
     this.cancellation = null;
     this.isManualCheck = false;
     this.pendingResponse = null;
