@@ -14,6 +14,13 @@ export interface UpdateChannels {
   readonly beta?: string;
 }
 
+// Keys match UpdateChannels: a faynoSync download token is valid for one channel only.
+export interface DownloadTokens {
+  readonly stable: string;
+  // Without it no token is sent while the beta channel is on.
+  readonly beta?: string;
+}
+
 // 'native' shows Electron dialogs and a progress window; 'none' only emits events for the app's own UI.
 export type UpdaterUI = 'native' | 'none';
 
@@ -21,7 +28,8 @@ export interface FaynoSyncUpdaterOptions {
   readonly baseURL: string;
   readonly edgeURL?: string;
   // Private faynoSync apps: sent with the check and with every electron-updater request (feed, installer, blockmaps).
-  readonly downloadToken?: string;
+  // A plain string is sent on every channel.
+  readonly downloadToken?: string | DownloadTokens;
   readonly owner: string;
   readonly appName: string;
   // Defaults to app.getVersion().

@@ -1164,6 +1164,130 @@ describe('download token on redirects', () => {
   });
 });
 
+describe('download token per channel', () => {
+  const mock = updaterMock as unknown as { requestHeaders?: Record<string, string> };
+  const channels = { stable: 'stable', beta: 'nightly' };
+  const downloadToken = { stable: 'fnd_stable', beta: 'fnd_beta' };
+  const { onBeforeSendHeaders } = (updaterMock.netSession as unknown as { webRequest: Record<string, jest.Mock> }).webRequest;
+
+  // What electron-updater has in requestHeaders at the moment it asks for the feed.
+  const feedHeaders = () => {
+    const seen: (Record<string, string> | undefined)[] = [];
+    updaterMock.checkForUpdates.mockImplementation(() => {
+      seen.push(mock.requestHeaders);
+      return Promise.resolve({});
+    });
+    return seen;
+  };
+  const checkTokens = (check: jest.SpyInstance) =>
+    check.mock.calls.map(([{ channel, downloadToken: token }]) => [channel, token]);
+
+  beforeEach(() => {
+    mock.requestHeaders = { 'X-Existing': '1' };
+  });
+  afterEach(() => {
+    delete mock.requestHeaders;
+    updaterMock.checkForUpdates.mockImplementation(() => Promise.resolve({}));
+  });
+
+  it('follows the channel in the check and in electron-updater requests, both ways', async () => {
+    const seen = feedHeaders();
+    const { updater, check } = setup({ ui: 'none', channels, downloadToken });
+    await updater.checkForUpdates();
+    updater.setBetaChannel(true);
+    await flush();
+    updater.setBetaChannel(false);
+    await flush();
+
+    expect(checkTokens(check)).toEqual([
+      ['stable', 'fnd_stable'],
+      ['nightly', 'fnd_beta'],
+      ['stable', 'fnd_stable'],
+    ]);
+    expect(seen).toEqual([
+      { 'X-Existing': '1', 'X-Download-Token': 'fnd_stable' },
+      { 'X-Existing': '1', 'X-Download-Token': 'fnd_beta' },
+      { 'X-Existing': '1', 'X-Download-Token': 'fnd_stable' },
+    ]);
+  });
+
+  it('uses the beta token from the first check when beta was chosen earlier', async () => {
+    jest.mocked(readSettings).mockReturnValueOnce({ betaChannel: true });
+    const seen = feedHeaders();
+    const { updater, check } = setup({ ui: 'none', channels, downloadToken });
+    await updater.checkForUpdates();
+
+    expect(checkTokens(check)).toEqual([['nightly', 'fnd_beta']]);
+    expect(seen).toEqual([{ 'X-Existing': '1', 'X-Download-Token': 'fnd_beta' }]);
+  });
+
+  it('uses the stable token when beta was chosen earlier but the app no longer has a beta channel', async () => {
+    jest.mocked(readSettings).mockReturnValueOnce({ betaChannel: true });
+    const seen = feedHeaders();
+    const { updater, check } = setup({ ui: 'none', downloadToken });
+    await updater.checkForUpdates();
+
+    expect(checkTokens(check)).toEqual([['stable', 'fnd_stable']]);
+    expect(seen).toEqual([{ 'X-Existing': '1', 'X-Download-Token': 'fnd_stable' }]);
+  });
+
+  it.each([{ stable: 'fnd_stable' }, { stable: 'fnd_stable', beta: '' }])(
+    'does not send the stable token on a beta channel without one: %j',
+    async (tokens) => {
+      const seen = feedHeaders();
+      const { updater, check } = setup({ ui: 'none', channels, downloadToken: tokens });
+      await updater.checkForUpdates();
+      updater.setBetaChannel(true);
+      await flush();
+
+      expect(check.mock.calls[1][0].downloadToken).toBeFalsy();
+      expect(seen[1]).toEqual({ 'X-Existing': '1' });
+    }
+  );
+
+  it('keeps the previous token until the running electron-updater check ends', async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    updaterMock.checkForUpdates.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const { updater } = setup({ ui: 'none', channels, downloadToken });
+    await updater.checkForUpdates();
+    updater.setBetaChannel(true);
+    await flush();
+    expect(mock.requestHeaders).toEqual({ 'X-Existing': '1', 'X-Download-Token': 'fnd_stable' });
+
+    finish({});
+    await flush();
+    expect(mock.requestHeaders).toEqual({ 'X-Existing': '1', 'X-Download-Token': 'fnd_beta' });
+  });
+
+  it('sends a plain string on both channels', async () => {
+    const seen = feedHeaders();
+    const { updater, check } = setup({ ui: 'none', channels, downloadToken: 'fnd_secret' });
+    await updater.checkForUpdates();
+    updater.setBetaChannel(true);
+    await flush();
+
+    expect(checkTokens(check)).toEqual([
+      ['stable', 'fnd_secret'],
+      ['nightly', 'fnd_secret'],
+    ]);
+    expect(seen).toEqual([
+      { 'X-Existing': '1', 'X-Download-Token': 'fnd_secret' },
+      { 'X-Existing': '1', 'X-Download-Token': 'fnd_secret' },
+    ]);
+  });
+
+  it.each([
+    ['only the beta token is set', { stable: '', beta: 'fnd_beta' }, 1],
+    ['every token is empty', { stable: '', beta: '' }, 0],
+  ])('guards redirects when %s: %j', async (_name, tokens, listeners) => {
+    const whenReady = jest.spyOn(app, 'whenReady').mockResolvedValue(undefined);
+    setup({ ui: 'none', checkOnStartup: false, channels, downloadToken: tokens });
+    await flush();
+    whenReady.mockRestore();
+    expect(onBeforeSendHeaders).toHaveBeenCalledTimes(listeners);
+  });
+});
+
 describe('updates electron-updater cannot install', () => {
   it('offers a manual download when electron-updater is inactive', async () => {
     answerDialogs(0);

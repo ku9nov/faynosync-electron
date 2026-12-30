@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+
+- `downloadToken` also accepts a token per channel, `{ stable, beta }`, so `channels.beta` works in a private faynoSync app in `strict` mode. The check and electron-updater requests use the token of the current channel, also after `setBetaChannel()`. A plain string works as before. Type `DownloadTokens` is exported.
+
 ## 0.5.3
 
 ### Changed

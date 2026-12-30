@@ -12,6 +12,7 @@ export type {
   BusyContext,
   CheckContext,
   DownloadProgress,
+  DownloadTokens,
   FaynoSyncUpdaterEvents,
   FaynoSyncUpdaterOptions,
   InstallPromptContext,

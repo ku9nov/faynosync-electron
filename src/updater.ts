@@ -23,6 +23,7 @@ import {
 import { readDeviceId, readSettings, writeSettings, type UpdateSettings } from './storage';
 import type {
   BusyContext,
+  DownloadTokens,
   FaynoSyncUpdaterEvents,
   FaynoSyncUpdaterOptions,
   Logger,
@@ -65,6 +66,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
   private readonly productName: string;
   private readonly version: string;
   private readonly nativeUI: boolean;
+  private readonly downloadTokens: Partial<DownloadTokens>;
   private deviceId: string | null;
   private settings: UpdateSettings | null = null;
   private state: UpdateState = 'idle';
@@ -99,6 +101,9 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     this.version = options.version ?? app.getVersion();
     this.nativeUI = (options.ui ?? 'native') === 'native';
     this.deviceId = options.deviceId || null;
+    const { downloadToken } = options;
+    this.downloadTokens =
+      typeof downloadToken === 'string' ? { stable: downloadToken, beta: downloadToken } : (downloadToken ?? {});
     this.client = new Client({
       baseURL: options.baseURL,
       edgeURL: options.edgeURL,
@@ -114,10 +119,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
     if (this.options.allowDevChecks) autoUpdater.forceDevUpdateConfig = true;
-    if (this.options.downloadToken) {
-      autoUpdater.requestHeaders = { ...autoUpdater.requestHeaders, [DOWNLOAD_TOKEN_HEADER]: this.options.downloadToken };
-      app.whenReady().then(this.keepTokenOnFeedOrigin);
-    }
+    if (this.hasDownloadToken()) app.whenReady().then(this.keepTokenOnFeedOrigin);
     this.registerUpdaterEvents();
 
     if (this.focusCheckIntervalMs() > 0) {
@@ -261,7 +263,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
         platform: systemPlatform(),
         arch: this.currentArch(),
         deviceId: this.getDeviceId(),
-        downloadToken: this.options.downloadToken,
+        downloadToken: this.currentDownloadToken(),
       });
     } catch (error) {
       if (round === this.round) this.fail('check', error);
@@ -296,6 +298,7 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     this.pendingResponse = response;
     this.activeRound = round;
     this.feedOrigin = new URL(feedURL).origin;
+    if (this.hasDownloadToken()) this.setTokenHeader(this.currentDownloadToken());
     // Object storage answers a multi-range request with the whole file, and electron-updater only knows that
     // for s3.amazonaws.com URLs; a private app's URL is the faynoSync API, so differential download fell back to full.
     autoUpdater.setFeedURL({ provider: 'generic', url: feedURL, useMultipleRangeRequest: false });
@@ -594,6 +597,14 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
 
   private allowLoopback = (): boolean => this.options.allowDevChecks === true;
 
+  private hasDownloadToken = (): boolean => Boolean(this.downloadTokens.stable || this.downloadTokens.beta);
+
+  // electron-updater keeps the headers between checks, so the token of the previous channel has to be removed.
+  private setTokenHeader = (token: string | undefined): void => {
+    const { [DOWNLOAD_TOKEN_HEADER]: _previous, ...headers } = autoUpdater.requestHeaders ?? {};
+    autoUpdater.requestHeaders = token ? { ...headers, [DOWNLOAD_TOKEN_HEADER]: token } : headers;
+  };
+
   // On a redirect to another host electron-updater drops only the credential headers it knows, and a private app's
   // download redirects to the storage.
   private keepTokenOnFeedOrigin = (): void => {
@@ -834,6 +845,9 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     const channels = this.options.channels ?? { stable: 'stable' };
     return this.isBetaChannel() && channels.beta ? channels.beta : channels.stable;
   };
+
+  private currentDownloadToken = (): string | undefined =>
+    this.isBetaChannel() && this.options.channels?.beta ? this.downloadTokens.beta : this.downloadTokens.stable;
 
   private currentArch = (): string => resolveArch(process.platform, systemArch(), this.options.archOverrides);
 
