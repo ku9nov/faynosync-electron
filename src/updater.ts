@@ -88,7 +88,6 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
   private cancellation: CancellationToken | null = null;
   private installOnQuitSuspended = false;
   private restartListeners: (() => void)[] = [];
-  private feedOrigin: string | null = null;
 
   constructor(private readonly options: FaynoSyncUpdaterOptions) {
     super();
@@ -119,7 +118,6 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
     if (this.options.allowDevChecks) autoUpdater.forceDevUpdateConfig = true;
-    if (this.hasDownloadToken()) app.whenReady().then(this.keepTokenOnFeedOrigin);
     this.registerUpdaterEvents();
 
     if (this.focusCheckIntervalMs() > 0) {
@@ -297,7 +295,6 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
 
     this.pendingResponse = response;
     this.activeRound = round;
-    this.feedOrigin = new URL(feedURL).origin;
     if (this.hasDownloadToken()) this.setTokenHeader(this.currentDownloadToken());
     // Object storage answers a multi-range request with the whole file, and electron-updater only knows that
     // for s3.amazonaws.com URLs; a private app's URL is the faynoSync API, so differential download fell back to full.
@@ -600,24 +597,11 @@ export class FaynoSyncUpdater extends EventEmitter<FaynoSyncUpdaterEvents> {
   private hasDownloadToken = (): boolean => Boolean(this.downloadTokens.stable || this.downloadTokens.beta);
 
   // electron-updater keeps the headers between checks, so the token of the previous channel has to be removed.
+  // A redirect to the storage gets the token too: an onBeforeSendHeaders listener that strips it crashes Electron
+  // when the redirected request has a Range header.
   private setTokenHeader = (token: string | undefined): void => {
     const { [DOWNLOAD_TOKEN_HEADER]: _previous, ...headers } = autoUpdater.requestHeaders ?? {};
     autoUpdater.requestHeaders = token ? { ...headers, [DOWNLOAD_TOKEN_HEADER]: token } : headers;
-  };
-
-  // On a redirect to another host electron-updater drops only the credential headers it knows, and a private app's
-  // download redirects to the storage.
-  private keepTokenOnFeedOrigin = (): void => {
-    autoUpdater.netSession.webRequest.onBeforeSendHeaders(({ url, requestHeaders }, callback) => {
-      if (new URL(url).origin === this.feedOrigin) {
-        callback({ requestHeaders });
-        return;
-      }
-      const headers = Object.entries(requestHeaders).filter(
-        ([name]) => name.toLowerCase() !== DOWNLOAD_TOKEN_HEADER.toLowerCase()
-      );
-      callback({ requestHeaders: Object.fromEntries(headers) });
-    });
   };
 
   private toUpdateInfo = (response: UpdateResponse, version: string | undefined, downloadable: boolean): UpdateInfo => ({

@@ -55,7 +55,7 @@ For a menu you build yourself, `updater.menuItems()` returns just the update ite
 | --- | --- | --- |
 | `baseURL` | required | faynoSync API URL. |
 | `edgeURL` | | CDN edge URL, tried before the API. |
-| `downloadToken` | | Download token of a private app in `strict` mode. A token is valid for one channel, so with `channels.beta` pass one per channel: `{ stable: '...', beta: '...' }`. Without `beta` no token is sent on the beta channel; a plain string is sent on both. Sent as `X-Download-Token` with the check and with electron-updater requests to the feed's origin; a redirect to another host does not get it. |
+| `downloadToken` | | Download token of a private app in `strict` mode. A token is valid for one channel, so with `channels.beta` pass one per channel: `{ stable: '...', beta: '...' }`. Without `beta` no token is sent on the beta channel; a plain string is sent on both. Sent as `X-Download-Token` with the check and with every electron-updater request, including the storage a download redirects to. |
 | `owner`, `appName` | required | App owner and name in faynoSync. |
 | `version` | `app.getVersion()` | Version reported to faynoSync. |
 | `channels` | `{ stable: 'stable' }` | Channel names. Setting `beta` adds a "Receive Beta Updates" checkbox to the menu; the choice is stored in `userData`. Switching drops the update of the previous channel and checks again; on macOS an update already handed to Squirrel.Mac still installs. |

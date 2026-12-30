@@ -6,6 +6,14 @@
 
 - `downloadToken` also accepts a token per channel, `{ stable, beta }`, so `channels.beta` works in a private faynoSync app in `strict` mode. The check and electron-updater requests use the token of the current channel, also after `setBetaChannel()`. A plain string works as before. Type `DownloadTokens` is exported.
 
+### Changed
+
+- `X-Download-Token` is sent to the storage again when a download of a private app redirects there, as before 0.5.1.
+
+### Fixed
+
+- Electron no longer crashes on a differential download in a private app with `downloadToken`. The header listener added in 0.5.1 caused it.
+
 ## 0.5.3
 
 ### Changed

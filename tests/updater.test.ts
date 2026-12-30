@@ -1142,28 +1142,6 @@ describe('events that do not match the state', () => {
   });
 });
 
-describe('download token on redirects', () => {
-  it('is sent only to the origin of the feed', async () => {
-    const whenReady = jest.spyOn(app, 'whenReady').mockResolvedValue(undefined);
-    const { updater } = setup({ ui: 'none', checkOnStartup: false, downloadToken: 'fnd_test' });
-    await flush();
-    await updater.checkForUpdates();
-    whenReady.mockRestore();
-    delete (updaterMock as unknown as Record<string, unknown>).requestHeaders;
-
-    const { onBeforeSendHeaders } = (updaterMock.netSession as unknown as { webRequest: Record<string, jest.Mock> }).webRequest;
-    expect(onBeforeSendHeaders).toHaveBeenCalledTimes(1);
-    const [listener] = onBeforeSendHeaders.mock.calls[0];
-    const sent = (url: string) => {
-      const callback = jest.fn();
-      listener({ url, requestHeaders: { 'x-download-token': 'fnd_test', Range: 'bytes=0-1' } }, callback);
-      return callback.mock.calls[0][0].requestHeaders;
-    };
-    expect(sent(`${base}/app.zip`)).toEqual({ 'x-download-token': 'fnd_test', Range: 'bytes=0-1' });
-    expect(sent('https://bucket.s3.example.com/app.zip?X-Amz-Signature=1')).toEqual({ Range: 'bytes=0-1' });
-  });
-});
-
 describe('download token per channel', () => {
   const mock = updaterMock as unknown as { requestHeaders?: Record<string, string> };
   const channels = { stable: 'stable', beta: 'nightly' };
@@ -1276,15 +1254,15 @@ describe('download token per channel', () => {
     ]);
   });
 
-  it.each([
-    ['only the beta token is set', { stable: '', beta: 'fnd_beta' }, 1],
-    ['every token is empty', { stable: '', beta: '' }, 0],
-  ])('guards redirects when %s: %j', async (_name, tokens, listeners) => {
+  // With an onBeforeSendHeaders listener Electron crashes when a request with a Range header is redirected,
+  // which is every differential download of a private app.
+  it('does not listen to the requests of electron-updater', async () => {
     const whenReady = jest.spyOn(app, 'whenReady').mockResolvedValue(undefined);
-    setup({ ui: 'none', checkOnStartup: false, channels, downloadToken: tokens });
+    const { updater } = setup({ ui: 'none', checkOnStartup: false, channels, downloadToken });
     await flush();
+    await updater.checkForUpdates();
     whenReady.mockRestore();
-    expect(onBeforeSendHeaders).toHaveBeenCalledTimes(listeners);
+    expect(onBeforeSendHeaders).not.toHaveBeenCalled();
   });
 });
 
